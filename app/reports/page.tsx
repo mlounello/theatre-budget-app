@@ -45,6 +45,10 @@ export default async function ReportsPage({
       </article>
 
       <div className="dashboardReportHubGrid">
+        <Link className="dashboardReportHubCard" href={`/reports/by-account?fiscalYearId=${encodeURIComponent(fiscalYearId)}`}>
+          <strong>Annual Budget by Account</strong>
+          <span>Budgeted, spent, committed, and remaining by department and Banner account.</span>
+        </Link>
         <Link className="dashboardReportHubCard" href={`/overview?fiscalYearId=${encodeURIComponent(fiscalYearId)}`}>
           <strong>Overview</strong>
           <span>Portfolio-level rollups and comparisons.</span>
