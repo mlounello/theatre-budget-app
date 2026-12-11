@@ -62,6 +62,37 @@ test("reconciliation accepts Banner Finance XLS and Argos ENC controls", async (
   assert.match(parser, /sheet_to_json/);
 });
 
+test("missing Banner reports require explicit, scoped zero confirmation and exact cent comparisons", async () => {
+  const { outputText } = ts.transpileModule(await read("lib/banner-reconciliation-controls.ts"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  });
+  const { resolveBannerReconciliationControls: resolve, bannerAmountsMatch: match } =
+    await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+  const scope = { fiscalYear: "2027", organizationCode: "2AC230", accountCode: "11300" };
+  const ytd = { ...scope, total: 3009.84, rowCount: 69 };
+  const encControl = { ...scope, total: 474.43 };
+  const encDetail = { ...encControl, asOfDate: "2026-12-11", reportedTotal: 474.43, rows: [], documents: [] };
+  const full = { ytd, encControl, encDetail, zeroYtd: false, zeroEnc: false };
+  assert.equal(resolve(full).ok, true);
+  assert.equal(resolve({ ...full, ytd: null }).ok, false);
+  assert.equal(resolve({ ...full, ytd: null, zeroYtd: true }).expectedYtd, 0);
+  assert.equal(resolve({ ...full, zeroYtd: true }).ok, false);
+  assert.equal(resolve({ ...full, encControl: null, encDetail: null }).ok, false);
+  assert.equal(resolve({ ...full, encControl: null, encDetail: null, zeroEnc: true }).ok, false);
+  const missingEnc = { ...full, encControl: null, encDetail: null, zeroEnc: true, asOfDate: "2026-12-11" };
+  assert.equal(resolve(missingEnc).expectedEnc, 0);
+  assert.equal(resolve({ ...missingEnc, asOfDate: "2027-02-30" }).ok, false);
+  assert.equal(resolve({ ...missingEnc, encControl }).ok, false);
+  assert.equal(resolve({ ...missingEnc, encControl: { ...encControl, total: 0 } }).ok, true);
+  assert.equal(resolve({ ...full, encControl: null, zeroEnc: true, encDetail: { ...encDetail, total: 0, reportedTotal: 0 } }).ok, true);
+  assert.equal(resolve({ ...missingEnc, organizationCode: "SJ5000" }).ok, false);
+  assert.equal(resolve({ ...missingEnc, ytd: null, zeroYtd: true }).ok, false);
+  assert.equal(resolve({ ...missingEnc, ytd: null, zeroYtd: true, organizationCode: "2AC230", accountCode: "11300" }).ok, true);
+  assert.equal(match(0.01, 0), false);
+  assert.equal(match(474.42, 474.43), false);
+  assert.equal(match(0.1 + 0.2, 0.3), true);
+});
+
 test("the account drawer groups YTD lines by document and validates YTD and ENC totals", async () => {
   const reconciliation = await read("app/procurement/banner-account-reconciliation.tsx");
   assert.match(reconciliation, /Assign entire document/);

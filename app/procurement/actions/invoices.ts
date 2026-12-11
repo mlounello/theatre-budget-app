@@ -6,6 +6,7 @@ import { bannerRuleRelievesEncumbrance } from "@/lib/banner-rule-class";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import { parseArgosEncControlCsv, parseArgosPostingEvidence, parseArgosYtdControlCsv, parseBannerFinanceEncWorkbook } from "@/lib/banner-reconciliation-files";
 import { canonicalBannerSourceKey, findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting } from "@/lib/banner-import-preflight";
+import { bannerAmountsMatch, resolveBannerReconciliationControls } from "@/lib/banner-reconciliation-controls";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { parseDateInput, ensurePurchasePmOrAdminAccess, syncInstitutionalBudget, ensureOrganizationPmOrAdminAccess } from "@/app/procurement/actions/_shared";
 
@@ -435,6 +436,66 @@ export async function importBannerAccountReconciliationAction(
   }
 }
 
+async function resolveBannerOrganization(
+  supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, fiscalYearId: string, organizationCode: string
+) {
+  const { data, error } = await supabase.from("organizations").select("id").eq("org_code", organizationCode)
+    .eq("active", true).is("superseded_by_organization_id", null).single();
+  if (error || !data) throw new Error(`Active organization ${organizationCode} was not found.`);
+  await ensureOrganizationPmOrAdminAccess(data.id, fiscalYearId);
+  return data;
+}
+
+async function readBannerAccountBalances(
+  supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, fiscalYearId: string, organizationCode: string, accountCode: string
+) {
+  const { data, error } = await supabase.from("v_actuals_by_banner_code")
+    .select("posted_total, enc_total")
+    .eq("fiscal_year_id", fiscalYearId).eq("org_code", organizationCode).eq("banner_account_code", accountCode);
+  if (error) throw new Error(error.message);
+  const sum = (key: "posted_total" | "enc_total") => (data ?? []).reduce((total, row) => total + Math.round(Number(row[key] ?? 0) * 100), 0) / 100;
+  return { ytd: sum("posted_total"), enc: sum("enc_total") };
+}
+
+async function verifyBannerReconciliationPeriod(
+  supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, fiscalYearId: string, reportFiscalYear: string, manualAsOfDate: string
+) {
+  if (reportFiscalYear && !await matchesBannerFiscalYear(supabase, fiscalYearId, reportFiscalYear)) {
+    throw new Error("The reports are for a different fiscal year than the one selected.");
+  }
+  if (manualAsOfDate) {
+    const { data: year, error } = await supabase.from("fiscal_years").select("start_date, end_date").eq("id", fiscalYearId).single();
+    if (error || !year?.start_date || !year.end_date || manualAsOfDate < year.start_date || manualAsOfDate > year.end_date) {
+      throw new Error("The confirmed as-of date must fall within the selected fiscal year.");
+    }
+  }
+}
+
+async function resolveBannerAccount(supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, accountCode: string) {
+  const { data, error } = await supabase.from("account_codes").select("id").eq("code", accountCode).single();
+  if (error || !data) throw new Error(`Banner account ${accountCode} was not found.`);
+  return data;
+}
+
+export async function previewBannerReconciliationBalancesAction(
+  fiscalYearId: string, organizationCode: string, accountCode: string, reportFiscalYear: string, manualAsOfDate: string
+) {
+  if (!fiscalYearId || !/^[A-Z0-9]+$/.test(organizationCode) || !/^[A-Z0-9]+$/.test(accountCode)) {
+    return { ok: false as const, message: "Choose a valid fiscal year, Banner organization and account." };
+  }
+  try {
+    const supabase = await getSupabaseServerClient();
+    await resolveBannerOrganization(supabase, fiscalYearId, organizationCode);
+    await Promise.all([
+      verifyBannerReconciliationPeriod(supabase, fiscalYearId, reportFiscalYear, manualAsOfDate),
+      resolveBannerAccount(supabase, accountCode)
+    ]);
+    return { ok: true as const, ...await readBannerAccountBalances(supabase, fiscalYearId, organizationCode, accountCode) };
+  } catch (error) {
+    return { ok: false as const, message: getErrorMessage(error, "Could not check the app’s current balances.") };
+  }
+}
+
 export async function finalizeBannerReconciliationAction(
   prevState: ActionState = emptyState,
   formData: FormData
@@ -447,68 +508,40 @@ export async function finalizeBannerReconciliationAction(
     } = await supabase.auth.getUser();
     if (!user) return err("You must be signed in.");
     const fiscalYearId = String(formData.get("fiscalYearId") ?? "").trim();
-    const ytdFile = formData.get("ytdFile");
-    const encControlFile = formData.get("encControlFile");
-    const encDetailFile = formData.get("encDetailFile");
     if (!fiscalYearId) return err("Choose a fiscal year.");
-    if (!(ytdFile instanceof File) || ytdFile.size === 0) return err("Choose the Evisions Argos YTD CSV.");
-    if (!(encControlFile instanceof File) || encControlFile.size === 0) return err("Choose the Evisions Argos ENC control CSV.");
-    if (!(encDetailFile instanceof File) || encDetailFile.size === 0) return err("Choose the Banner Finance ENC detail workbook.");
-    if (ytdFile.size > 8_000_000 || encControlFile.size > 8_000_000 || encDetailFile.size > 8_000_000) {
+    const file = (name: string) => {
+      const value = formData.get(name);
+      return value instanceof File && value.size > 0 ? value : null;
+    };
+    const ytdFile = file("ytdFile");
+    const encControlFile = file("encControlFile");
+    const encDetailFile = file("encDetailFile");
+    if ([ytdFile, encControlFile, encDetailFile].some((source) => source && source.size > 8_000_000)) {
       return err("Each reconciliation file must be 8 MB or smaller.");
     }
 
     const [ytd, encControl, encDetail] = await Promise.all([
-      parseArgosYtdControlCsv(await ytdFile.text()),
-      parseArgosEncControlCsv(await encControlFile.text()),
-      parseBannerFinanceEncWorkbook(await encDetailFile.arrayBuffer())
+      ytdFile ? ytdFile.text().then(parseArgosYtdControlCsv) : null,
+      encControlFile ? encControlFile.text().then(parseArgosEncControlCsv) : null,
+      encDetailFile ? encDetailFile.arrayBuffer().then(parseBannerFinanceEncWorkbook) : null
     ]);
-    if (!ytd.organizationCode || !ytd.accountCode) return err("The Argos YTD file is missing its organization or account code.");
-    if (!await matchesBannerFiscalYear(supabase, fiscalYearId, ytd.fiscalYear)) return err("The reports are for a different fiscal year than the one selected.");
-    if (encControl.accountCode !== ytd.accountCode) return err("The Argos ENC control is for a different account than the Argos YTD file.");
-    if ((encControl.organizationCode && encControl.organizationCode !== ytd.organizationCode) ||
-        (encControl.fiscalYear && encControl.fiscalYear !== ytd.fiscalYear)) return err("The Argos ENC control is for a different organization or fiscal year.");
-    if (encDetail.fiscalYear !== ytd.fiscalYear) return err("The Banner Finance ENC workbook is for a different fiscal year than the Argos YTD file.");
-    if (encDetail.organizationCode !== ytd.organizationCode || encDetail.accountCode !== ytd.accountCode) {
-      return err("The Banner Finance ENC workbook is for a different organization or account.");
-    }
-    if (!encDetail.asOfDate) return err("The Banner Finance ENC workbook is missing its as-of date.");
-    if (encDetail.reportedTotal !== null && Math.abs(encDetail.reportedTotal - encDetail.total) > 0.01) {
-      return err(`The Banner Finance ENC detail lines total ${encDetail.total.toFixed(2)}, but its report total is ${encDetail.reportedTotal.toFixed(2)}.`);
-    }
-    if (Math.abs(encDetail.total - encControl.total) > 0.01) {
-      return err(`The Banner Finance ENC detail totals ${encDetail.total.toFixed(2)}, but the Argos ENC control is ${encControl.total.toFixed(2)}.`);
-    }
-
-    const { data: organization, error: organizationError } = await supabase
-      .from("organizations")
-      .select("id")
-      .eq("org_code", ytd.organizationCode)
-      .eq("active", true)
-      .is("superseded_by_organization_id", null)
-      .single();
-    if (organizationError || !organization) return err(`Active organization ${ytd.organizationCode} was not found.`);
-    await ensureOrganizationPmOrAdminAccess(organization.id as string, fiscalYearId);
-
-    const { data: account, error: accountError } = await supabase
-      .from("account_codes")
-      .select("id")
-      .eq("code", ytd.accountCode)
-      .single();
-    if (accountError || !account) return err(`Banner account ${ytd.accountCode} was not found.`);
-
-    const { data: actualRows, error: actualError } = await supabase
-      .from("v_actuals_by_banner_code")
-      .select("organization_id, posted_total, enc_total")
-      .eq("fiscal_year_id", fiscalYearId)
-      .eq("org_code", ytd.organizationCode)
-      .eq("banner_account_code", ytd.accountCode);
-    if (actualError) return err(actualError.message);
-    const appYtd = Math.round(((actualRows ?? []) as Array<Record<string, unknown>>).reduce((sum, row) => sum + Number(row.posted_total ?? 0), 0) * 100) / 100;
-    const appEnc = Math.round(((actualRows ?? []) as Array<Record<string, unknown>>).reduce((sum, row) => sum + Number(row.enc_total ?? 0), 0) * 100) / 100;
+    const controls = resolveBannerReconciliationControls({
+      ytd, encControl, encDetail,
+      zeroYtd: formData.get("zeroYtd") === "true",
+      zeroEnc: formData.get("zeroEnc") === "true",
+      organizationCode: String(formData.get("organizationCode") ?? ""),
+      accountCode: String(formData.get("accountCode") ?? ""),
+      asOfDate: String(formData.get("asOfDate") ?? "")
+    });
+    if (!controls.ok) return err(controls.error);
+    const { organizationCode, accountCode, asOfDate } = controls;
+    const organization = await resolveBannerOrganization(supabase, fiscalYearId, organizationCode);
+    await verifyBannerReconciliationPeriod(supabase, fiscalYearId, controls.fiscalYear, encDetail ? "" : asOfDate);
+    const account = await resolveBannerAccount(supabase, accountCode);
+    const { ytd: appYtd, enc: appEnc } = await readBannerAccountBalances(supabase, fiscalYearId, organizationCode, accountCode);
     const differences: string[] = [];
-    if (Math.abs(appYtd - ytd.total) > 0.01) differences.push(`YTD: app ${appYtd.toFixed(2)} vs Argos ${ytd.total.toFixed(2)}`);
-    if (Math.abs(appEnc - encControl.total) > 0.01) differences.push(`ENC: app ${appEnc.toFixed(2)} vs Argos ${encControl.total.toFixed(2)}`);
+    if (!bannerAmountsMatch(appYtd, controls.expectedYtd)) differences.push(`YTD: app ${appYtd.toFixed(2)} vs Banner ${controls.expectedYtd.toFixed(2)}`);
+    if (!bannerAmountsMatch(appEnc, controls.expectedEnc)) differences.push(`ENC: app ${appEnc.toFixed(2)} vs Banner ${controls.expectedEnc.toFixed(2)}`);
     if (differences.length > 0) {
       return err(`The account cannot be marked reconciled. ${differences.join(". ")}. Review the exception documents and try again.`);
     }
@@ -519,24 +552,28 @@ export async function finalizeBannerReconciliationAction(
         fiscal_year_id: fiscalYearId,
         organization_id: organization.id as string,
         account_code_id: account.id as string,
-        as_of_date: encDetail.asOfDate,
-        ytd_control_total: ytd.total,
-        enc_control_total: encControl.total,
-        enc_detail_total: encDetail.total,
+        as_of_date: asOfDate,
+        ytd_control_total: controls.expectedYtd,
+        enc_control_total: controls.expectedEnc,
+        enc_detail_total: controls.encDetailTotal,
         app_ytd_total: appYtd,
         app_enc_total: appEnc,
-        ytd_source_filename: ytdFile.name.slice(0, 255),
-        enc_control_filename: encControlFile.name.slice(0, 255),
-        enc_detail_filename: encDetailFile.name.slice(0, 255),
+        ytd_source_filename: ytdFile?.name.slice(0, 255) ?? null,
+        enc_control_filename: encControlFile?.name.slice(0, 255) ?? null,
+        enc_detail_filename: encDetailFile?.name.slice(0, 255) ?? null,
         status: "reconciled",
-        notes: `${ytd.rowCount} YTD detail lines; ${encDetail.rows.length} ENC detail lines across ${encDetail.documents.length} documents.`,
+        notes: [
+          ytd ? `${ytd.rowCount} YTD detail lines.` : "YTD $0.00 manually confirmed in Banner; no YTD report.",
+          encDetail ? `${encDetail.rows.length} ENC detail lines across ${encDetail.documents.length} documents.` : "",
+          controls.zeroEnc ? `ENC $0.00 manually confirmed in Banner; missing ${[!encControl && "Argos ENC control", !encDetail && "Banner Finance ENC detail"].filter(Boolean).join(" and ")}.` : ""
+        ].filter(Boolean).join(" "),
         created_by_user_id: user.id,
         updated_at: new Date().toISOString()
       }, { onConflict: "fiscal_year_id,organization_id,account_code_id,as_of_date" });
     if (saveError) return err(saveError.message);
     revalidatePath("/procurement");
     revalidatePath("/overview");
-    return ok(`${ytd.organizationCode} ${ytd.accountCode} reconciled through ${encDetail.asOfDate}. YTD ${appYtd.toFixed(2)} and ENC ${appEnc.toFixed(2)} both match Banner.`);
+    return ok(`${organizationCode} ${accountCode} reconciled through ${asOfDate}. YTD ${appYtd.toFixed(2)} and ENC ${appEnc.toFixed(2)} both match Banner.`);
   } catch (error) {
     return err(getErrorMessage(error, "Could not finish the Banner reconciliation."));
   }

@@ -3,7 +3,7 @@
 import { useActionState, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SideDrawer } from "@/components/ui/side-drawer";
-import { finalizeBannerReconciliationAction, importBannerAccountReconciliationAction } from "@/app/procurement/actions/invoices";
+import { finalizeBannerReconciliationAction, importBannerAccountReconciliationAction, previewBannerReconciliationBalancesAction } from "@/app/procurement/actions/invoices";
 import type { ActionState } from "@/lib/action-helpers";
 import { rowsFromBannerCsv, type CsvInvoiceRow } from "@/app/procurement/invoice-csv-import";
 import {
@@ -16,6 +16,7 @@ import {
   type BannerFinanceEncReport
 } from "@/lib/banner-reconciliation-files";
 import { formatCurrency } from "@/lib/format";
+import { bannerAmountsMatch as centsEqual, resolveBannerReconciliationControls } from "@/lib/banner-reconciliation-controls";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import { canonicalBannerSourceKey, findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting, projectBannerEncumbrance } from "@/lib/banner-import-preflight";
 import { bannerOrgDraft, type BannerOrgDraft, type BannerReviewChoices } from "@/lib/banner-review-drafts";
@@ -24,7 +25,6 @@ import type { BannerImportDuplicate, BannerPoMatchCandidate, BannerReconciliatio
 
 type ReviewRow = CsvInvoiceRow & { disposition: "keep" | "skip"; purchaseId: string };
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
-const centsEqual = (left: number, right: number) => Math.abs(left - right) <= 0.01;
 
 function poOptionLabel(candidate: BannerPoMatchCandidate): string {
   const detail = candidate.label.slice((candidate.poNumber + " · ").length);
@@ -38,12 +38,14 @@ type SharedProps = {
   periods: BannerReconciliationPeriod[];
 };
 type AccountFiles = {
-  ytdFile: File;
-  encControlFile: File;
-  encDetailFile: File;
-  ytdText: string;
-  encControl: ArgosEncControl;
-  encReport: BannerFinanceEncReport;
+  accountCode: string;
+  organizationCode?: string;
+  ytdFile?: File;
+  encControlFile?: File;
+  encDetailFile?: File;
+  ytdText?: string;
+  encControl?: ArgosEncControl;
+  encReport?: BannerFinanceEncReport;
 };
 
 export function BannerAccountReconciliation(props: SharedProps & { draftUserId: string }) {
@@ -67,12 +69,19 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   unimarketLines?: ReturnType<typeof parseUnimarketOrderLines>;
 }) {
   const router = useRouter();
-  const [rows, setRows] = useState<ReviewRow[]>(() => files ? makeReviewRows(files.ytdText, choices?.ytd) : []);
-  const [ytdControl, setYtdControl] = useState<ArgosYtdControl | null>(() => files ? parseArgosYtdControlCsv(files.ytdText) : null);
+  const [rows, setRows] = useState<ReviewRow[]>(() => files?.ytdText ? makeReviewRows(files.ytdText, choices?.ytd) : []);
+  const [ytdControl, setYtdControl] = useState<ArgosYtdControl | null>(() => files?.ytdText ? parseArgosYtdControlCsv(files.ytdText) : null);
   const [encControl, setEncControl] = useState<ArgosEncControl | null>(files?.encControl ?? null);
   const [encReport, setEncReport] = useState<BannerFinanceEncReport | null>(files?.encReport ?? null);
   const [accountYtdFile, setAccountYtdFile] = useState<File>();
+  const [accountEncControlFile, setAccountEncControlFile] = useState<File>();
   const [accountEncFile, setAccountEncFile] = useState<File>();
+  const [zeroYtd, setZeroYtd] = useState(false);
+  const [zeroEnc, setZeroEnc] = useState(false);
+  const [manualOrg, setManualOrg] = useState("");
+  const [manualAccount, setManualAccount] = useState("");
+  const [manualAsOf, setManualAsOf] = useState("");
+  const [balanceRefresh, setBalanceRefresh] = useState(0);
   const [manualEnc, setManualEnc] = useState<Record<string, string>>(choices?.enc ?? {});
   function setEncAssignments(update: (current: Record<string, string>) => Record<string, string>) {
     const next = update(manualEnc);
@@ -91,11 +100,9 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     return importBannerAccountReconciliationAction(previous, form);
   }, initialState);
   const [finalState, finalAction, finalPending] = useActionState(async (previous: ActionState, form: FormData) => {
-    if (files) {
-      form.set("ytdFile", files.ytdFile);
-      form.set("encControlFile", files.encControlFile);
-      form.set("encDetailFile", files.encDetailFile);
-    }
+    if (files?.ytdFile) form.set("ytdFile", files.ytdFile);
+    if (files?.encControlFile) form.set("encControlFile", files.encControlFile);
+    if (files?.encDetailFile) form.set("encDetailFile", files.encDetailFile);
     return finalizeBannerReconciliationAction(previous, form);
   }, initialState);
   const duplicateByKey = useMemo(() => new Map(duplicates.flatMap((item) =>
@@ -236,7 +243,13 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
 
   async function loadYtdFile(file: File | undefined) {
     setAccountYtdFile(file);
-    if (!file) return;
+    setZeroYtd(false);
+    if (!file?.size) {
+      setRows([]);
+      setYtdControl(null);
+      setYtdImported(false);
+      return;
+    }
     setParseError("");
     setYtdImported(false);
     try {
@@ -253,14 +266,18 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     }
   }
   async function loadEncControlFile(file: File | undefined) {
-    if (!file) return;
+    setAccountEncControlFile(file);
+    setZeroEnc(false);
+    if (!file?.size) { setEncControl(null); return; }
     setParseError("");
     try { setEncControl(parseArgosEncControlCsv(await file.text())); }
     catch (error) { setEncControl(null); setParseError(error instanceof Error ? error.message : "The ENC control CSV could not be read."); }
   }
   async function loadEncDetailFile(file: File | undefined) {
     setAccountEncFile(file);
-    if (!file) return;
+    setZeroEnc(false);
+    setManualEnc({});
+    if (!file?.size) { setEncReport(null); return; }
     setParseError("");
     try {
       const report = parseBannerFinanceEncWorkbook(await file.arrayBuffer());
@@ -273,10 +290,38 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     }
   }
 
-  const scopesMatch = Boolean(ytdControl && encControl && encReport && ytdControl.fiscalYear === encReport.fiscalYear && ytdControl.accountCode === encControl.accountCode && ytdControl.accountCode === encReport.accountCode && ytdControl.organizationCode === encReport.organizationCode &&
-    (!encControl.organizationCode || encControl.organizationCode === ytdControl.organizationCode) &&
-    (!encControl.fiscalYear || encControl.fiscalYear === ytdControl.fiscalYear));
-  const encControlsMatch = Boolean(encControl && encReport && centsEqual(encControl.total, encReport.total) && (encReport.reportedTotal === null || centsEqual(encReport.total, encReport.reportedTotal)));
+  const reportOrg = ytdControl?.organizationCode || encReport?.organizationCode || encControl?.organizationCode || files?.organizationCode;
+  const reportAccount = files?.accountCode || ytdControl?.accountCode || encReport?.accountCode || encControl?.accountCode;
+  const canConfirmYtd = !ytdControl && !accountYtdFile && !files?.ytdFile;
+  const canConfirmEnc = (!encControl || !encReport) &&
+    (!accountEncControlFile || Boolean(encControl)) && (!accountEncFile || Boolean(encReport)) &&
+    (!encControl || centsEqual(encControl.total, 0)) && (!encReport || centsEqual(encReport.total, 0));
+  const controls = resolveBannerReconciliationControls({
+    ytd: ytdControl, encControl, encDetail: encReport,
+    zeroYtd: canConfirmYtd && zeroYtd, zeroEnc: canConfirmEnc && zeroEnc,
+    organizationCode: (reportOrg || manualOrg).toUpperCase(),
+    accountCode: (reportAccount || manualAccount).toUpperCase(),
+    asOfDate: manualAsOf
+  });
+  const balanceOrg = controls.ok ? controls.organizationCode : "";
+  const balanceAccount = controls.ok ? controls.accountCode : "";
+  const reportYear = controls.ok ? controls.fiscalYear : "";
+  const checkedDate = controls.ok && !encReport ? controls.asOfDate : "";
+  const [liveBalances, setLiveBalances] = useState<{
+    key: string; result: Awaited<ReturnType<typeof previewBannerReconciliationBalancesAction>>;
+  }>();
+  const balanceKey = JSON.stringify([fiscalYearId, balanceOrg, balanceAccount, reportYear, checkedDate, importState.timestamp, balanceRefresh]);
+  useEffect(() => {
+    if (!balanceOrg || !balanceAccount) return;
+    let current = true;
+    previewBannerReconciliationBalancesAction(fiscalYearId, balanceOrg, balanceAccount, reportYear, checkedDate)
+      .then((result) => { if (current) setLiveBalances({ key: balanceKey, result }); })
+      .catch(() => { if (current) setLiveBalances({ key: balanceKey, result: { ok: false, message: "Could not check the app’s current balances." } }); });
+    return () => { current = false; };
+  }, [fiscalYearId, balanceOrg, balanceAccount, reportYear, checkedDate, balanceKey]);
+  const balances = liveBalances?.key === balanceKey ? liveBalances.result : null;
+  const totalsMatch = controls.ok && balances?.ok &&
+    centsEqual(controls.expectedYtd, balances.ytd) && centsEqual(controls.expectedEnc, balances.enc);
   const importLinesByAllocation = new Map<string, ReviewRow[]>();
   for (const row of importRows) importLinesByAllocation.set(row.purchaseAllocationId, [...(importLinesByAllocation.get(row.purchaseAllocationId) ?? []), row]);
   const encProjection = encOptions.map((candidate) => ({
@@ -284,27 +329,37 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     expected: expectedEncByAllocation.find((entry) => entry.candidate.purchaseAllocationId === candidate.purchaseAllocationId)?.expected ?? 0,
     projected: projectBannerEncumbrance(candidate.encumberedAmount, importLinesByAllocation.get(candidate.purchaseAllocationId) ?? [])
   }));
-  const encProjectionMismatch = scopesMatch && encControlsMatch && !unresolvedEncDocuments.length &&
+  const encProjectionMismatch = Boolean(encReport && controls.ok) && !unresolvedEncDocuments.length &&
     encProjection.some(({ expected, projected }) => Math.round(expected * 100) !== Math.round(projected * 100));
   const accountImportBlocked = legacyByLine.size > 0 || Boolean(encReport && (
-    !scopesMatch || !encControlsMatch || unresolvedEncDocuments.length > 0 || encProjectionMismatch
+    !controls.ok || unresolvedEncDocuments.length > 0 || encProjectionMismatch
   ));
-  const ytdReady = Boolean(ytdControl && (ytdImported || (readyCount === 0 && needsReviewCount === 0)));
-  const canFinalize = Boolean(ytdReady && scopesMatch && encControlsMatch && unresolvedEncDocuments.length === 0 && needsReviewCount === 0);
+  const ytdReady = Boolean((ytdControl && (ytdImported || readyCount === 0)) || (canConfirmYtd && zeroYtd));
+  const canFinalize = Boolean(ytdReady && totalsMatch && !parseError && unresolvedEncDocuments.length === 0 && needsReviewCount === 0);
 
   return <div className="bannerReconciliationWorkflow">
       <form action={finalAction} className="bannerReconciliationFiles">
         <input type="hidden" name="fiscalYearId" value={fiscalYearId} />
         <article className="panel bannerStepFiles">
-          <h3>1. Load the three month-end files</h3>
-          {files ? <p>Loaded organization files for {ytdControl?.organizationCode} · {ytdControl?.accountCode} · YTD {formatCurrency(ytdControl?.total ?? 0)} · ENC {formatCurrency(encControl?.total ?? 0)}.</p> : <div className="bannerFileGrid">
-            <label className="invoiceCsvUpload">Evisions Argos YTD CSV<input name="ytdFile" type="file" accept=".csv,text/csv" onChange={(event) => void loadYtdFile(event.target.files?.[0])} required /><small>{ytdControl ? `${ytdControl.rowCount} lines · ${ytdControl.organizationCode} ${ytdControl.accountCode} · ${formatCurrency(ytdControl.total)}` : "Imports YTD transaction detail."}</small></label>
-            <label className="invoiceCsvUpload">Evisions Argos ENC control CSV<input name="encControlFile" type="file" accept=".csv,text/csv" onChange={(event) => void loadEncControlFile(event.target.files?.[0])} required /><small>{encControl ? `${encControl.accountCode} control · ${formatCurrency(encControl.total)}` : "Supplies the independent ending ENC total."}</small></label>
-            <label className="invoiceCsvUpload">Banner Finance ENC detail<input name="encDetailFile" type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void loadEncDetailFile(event.target.files?.[0])} required /><small>{encReport ? `${encReport.rows.length} lines · ${encReport.documents.length} documents · ${formatCurrency(encReport.total)} · as of ${encReport.asOfDate}` : "Accepts the Banner Finance XLS or XLSX export."}</small></label>
+          <h3>1. Load the month-end reports</h3>
+          {files ? <p>Organization {reportOrg || "—"} · {files.accountCode} · YTD {ytdControl ? formatCurrency(ytdControl.total) : "report missing"} · ENC {encControl || encReport ? formatCurrency((encControl ?? encReport)!.total) : "reports missing"}.</p> : <div className="bannerFileGrid">
+            <label className="invoiceCsvUpload">Evisions Argos YTD CSV<input name="ytdFile" type="file" accept=".csv,text/csv" onChange={(event) => void loadYtdFile(event.target.files?.[0])} /><small>{ytdControl ? `${ytdControl.rowCount} lines · ${ytdControl.organizationCode} ${ytdControl.accountCode} · ${formatCurrency(ytdControl.total)}` : "Imports YTD transaction detail."}</small></label>
+            <label className="invoiceCsvUpload">Evisions Argos ENC control CSV<input name="encControlFile" type="file" accept=".csv,text/csv" onChange={(event) => void loadEncControlFile(event.target.files?.[0])} /><small>{encControl ? `${encControl.accountCode} control · ${formatCurrency(encControl.total)}` : "Supplies the independent ending ENC total."}</small></label>
+            <label className="invoiceCsvUpload">Banner Finance ENC detail<input name="encDetailFile" type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void loadEncDetailFile(event.target.files?.[0])} /><small>{encReport ? `${encReport.rows.length} lines · ${encReport.documents.length} documents · ${formatCurrency(encReport.total)} · as of ${encReport.asOfDate}` : "Accepts the Banner Finance XLS or XLSX export."}</small></label>
           </div>}
+          {canConfirmYtd || canConfirmEnc ? <div className="bannerFileGrid">
+            {canConfirmYtd ? <label><input type="checkbox" checked={zeroYtd} onChange={(event) => setZeroYtd(event.target.checked)} /> Confirm zero in Banner — YTD <small>I verified there is no YTD activity in Banner. A net zero with offsetting transactions still needs its report.</small></label> : null}
+            {canConfirmEnc ? <label><input type="checkbox" checked={zeroEnc} onChange={(event) => setZeroEnc(event.target.checked)} /> Confirm zero in Banner — ENC <small>I verified the ENC balance is $0.00 in Banner. Any available ENC detail still needs review.</small></label> : null}
+          </div> : null}
+          <input type="hidden" name="zeroYtd" value={canConfirmYtd && zeroYtd ? "true" : ""} />
+          <input type="hidden" name="zeroEnc" value={canConfirmEnc && zeroEnc ? "true" : ""} />
+          <div className="bannerFileGrid">
+            {reportOrg ? <input type="hidden" name="organizationCode" value={reportOrg} /> : (zeroYtd || zeroEnc) ? <label>Banner organization code<input name="organizationCode" value={manualOrg} onChange={(event) => setManualOrg(event.target.value)} /></label> : null}
+            {reportAccount ? <input type="hidden" name="accountCode" value={reportAccount} /> : (zeroYtd || zeroEnc) ? <label>Banner account code<input name="accountCode" value={manualAccount} onChange={(event) => setManualAccount(event.target.value)} /></label> : null}
+            {!encReport && canConfirmEnc && zeroEnc ? <label>Banner as-of date<input type="date" name="asOfDate" value={manualAsOf} onChange={(event) => setManualAsOf(event.target.value)} /></label> : null}
+          </div>
           {parseError ? <p className="errorNote" role="alert">{parseError}</p> : null}
-          {!scopesMatch && ytdControl && encControl && encReport ? <p className="errorNote">The files do not describe the same organization and Banner account.</p> : null}
-          {!encControlsMatch && encControl && encReport ? <p className="errorNote">Banner Finance ENC {formatCurrency(encReport.total)} does not match the Argos ENC control {formatCurrency(encControl.total)}.</p> : null}
+          {!controls.ok && (files || ytdControl || encControl || encReport || zeroYtd || zeroEnc) ? <p className="helperText">{controls.error}</p> : null}
         </article>
         {encReport ? <article className="panel bannerStepEnc">
           <div className="invoiceTransactionEntryHeader"><div><h3>3. Verify encumbrance documents</h3><p className="helperText">PO documents map automatically by PO number. Invoice and credit documents reuse the PO chosen in the YTD import. Resolve only the remaining exceptions.</p></div><span className={unresolvedEncDocuments.length === 0 ? "statusChip status-paid" : "statusChip status-needs_attention"}>{unresolvedEncDocuments.length} Unresolved ENC documents</span></div>
@@ -312,7 +367,20 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
           {expectedEncByAllocation.length > 0 ? <div className="bannerEncComparison"><strong>ENC by PO</strong>{encProjection.filter(({ candidate, expected, projected }) => expected || projected || candidate.encumberedAmount || importLinesByAllocation.has(candidate.purchaseAllocationId)).map(({ candidate, expected, projected }) => <span key={candidate.purchaseAllocationId} className={Math.round(projected * 100) === Math.round(expected * 100) ? "isMatch" : "isMismatch"}>{candidate.poNumber}: Banner {formatCurrency(expected)} · App now {formatCurrency(candidate.encumberedAmount)} · After proposed import {formatCurrency(projected)}</span>)}</div> : null}
           {encProjectionMismatch ? <p className="errorNote">The proposed import does not match Banner ENC. Review existing postings and ENC exceptions before importing.</p> : null}
         </article> : null}
-        <article className="panel bannerFinalizePanel bannerStepFinalize"><h3>4. Save the reconciled period</h3><p className="helperText">The server rechecks the complete account, including card expenses, before it saves. A period cannot close with a YTD or ENC difference.</p>{finalState.message ? <p className={finalState.ok ? "successNote" : "errorNote"} role="status">{finalState.message}</p> : null}<button type="submit" className="buttonLink buttonPrimary" disabled={finalPending || !canFinalize}>{finalPending ? "Checking totals…" : "Save reconciled period"}</button>{!canFinalize ? <small>Load matching files, import the reviewed YTD lines, and resolve every non-zero ENC document first.</small> : null}</article>
+        <article className="panel bannerFinalizePanel bannerStepFinalize">
+          <h3>4. Save the reconciled period</h3>
+          <p className="helperText">The server rechecks both balances, including card expenses, before it saves.</p>
+          {controls.ok ? <div className="bannerEncComparison" aria-live="polite">
+            {balances?.ok ? <>
+              <span className={centsEqual(controls.expectedYtd, balances.ytd) ? "isMatch" : "isMismatch"}>YTD: Banner {formatCurrency(controls.expectedYtd)} · App {formatCurrency(balances.ytd)}</span>
+              <span className={centsEqual(controls.expectedEnc, balances.enc) ? "isMatch" : "isMismatch"}>ENC: Banner {formatCurrency(controls.expectedEnc)} · App {formatCurrency(balances.enc)}</span>
+            </> : <span>{balances?.message ?? "Checking current app balances…"}</span>}
+            <button type="button" className="tinyButton" onClick={() => setBalanceRefresh((value) => value + 1)}>Recheck app balances</button>
+          </div> : null}
+          {finalState.message ? <p className={finalState.ok ? "successNote" : "errorNote"} role="status">{finalState.message}</p> : null}
+          <button type="submit" className="buttonLink buttonPrimary" disabled={finalPending || !canFinalize}>{finalPending ? "Checking totals…" : "Save reconciled period"}</button>
+          {!canFinalize ? <small>Complete the report review or zero confirmations, import any reviewed YTD lines, and make sure both balances match.</small> : null}
+        </article>
       </form>
       {rows.length > 0 ? <article className="panel bannerYtdReview bannerStepYtd">
         <div className="invoiceTransactionEntryHeader"><div><h3>2. Match YTD documents to POs</h3><p className="helperText">Choose a PO once for the entire document. Expand a document only when individual lines truly need different allocations.</p></div><span>{readyCount} ready · {needsReviewCount} need PO · {duplicateCount} duplicates · {expenseCount} expenses</span></div>
@@ -517,14 +585,8 @@ function OrganizationReview(props: SharedProps & { draftUserId: string }) {
     const ytdText = sources.ytd.get(code);
     const encText = sources.enc.get(code);
     const encReport = sources.workbooks.get(code);
-    if (!ytdText || !encText || !encReport || !draft.ytd || !draft.enc || !draft.workbooks[code]) return null;
-    const control = parseArgosYtdControlCsv(ytdText);
-    const encControl = parseArgosEncControlCsv(encText);
-    if (control.organizationCode !== encReport.organizationCode || control.fiscalYear !== encReport.fiscalYear ||
-        (encControl.organizationCode && encControl.organizationCode !== control.organizationCode) ||
-        (encControl.fiscalYear && encControl.fiscalYear !== control.fiscalYear) ||
-        !centsEqual(encControl.total, encReport.total) ||
-        (encReport.reportedTotal !== null && !centsEqual(encReport.reportedTotal, encReport.total))) return null;
+    const control = ytdText ? parseArgosYtdControlCsv(ytdText) : null;
+    const encControl = encText ? parseArgosEncControlCsv(encText) : undefined;
     return { control, encControl, encReport, ytdText, encText };
   }
 
@@ -568,22 +630,28 @@ function OrganizationReview(props: SharedProps & { draftUserId: string }) {
           const ytdPart = sources.ytd.get(code);
           const encPart = sources.enc.get(code);
           const missing = [!ytdPart && "Argos YTD", !encPart && "Argos ENC", !sources.workbooks.has(code) && "Banner Finance ENC"].filter(Boolean);
-          const done = matching && periods.some((period) => period.organizationCode === matching.control.organizationCode &&
-            period.accountCode === code && period.asOfDate === matching.encReport.asOfDate &&
-            centsEqual(period.ytdControlTotal, matching.control.total) && centsEqual(period.encControlTotal, matching.encControl.total));
+          const scopeOrganization = matching.control?.organizationCode || matching.encReport?.organizationCode || matching.encControl?.organizationCode;
+          const last = scopeOrganization && periods.find((period) => period.organizationCode === scopeOrganization &&
+            period.accountCode === code && (!matching.encReport || period.asOfDate === matching.encReport.asOfDate) &&
+            centsEqual(period.ytdControlTotal, matching.control?.total ?? 0) &&
+            centsEqual(period.encControlTotal, matching.encControl?.total ?? matching.encReport?.total ?? 0));
+          const canReviewZero = (!ytdPart || ((!encPart || !matching.encReport) &&
+            (!matching.encControl || centsEqual(matching.encControl.total, 0)) &&
+            (!matching.encReport || centsEqual(matching.encReport.total, 0))));
           return <tr key={code}><th scope="row">{code}</th>
             <td>{ytdPart ? formatCurrency(parseArgosYtdControlCsv(ytdPart).total) : "—"}</td>
-            <td>{encPart ? formatCurrency(parseArgosEncControlCsv(encPart).total) : "—"}</td>
-            <td>{missing.length ? `Missing ${missing.join(", ")}` : !matching ? "Files or ENC totals don’t match" : done ? "Reconciled" : "Ready to review"}</td>
-            <td>{matching ? <button type="button" className="tinyButton" aria-pressed={selected === code} onClick={() => setDraft((old) => ({ ...old, selectedAccount: code }))}>{selected === code ? "Open" : "Review account"}</button> : null}</td>
+            <td>{matching.encControl || matching.encReport ? formatCurrency((matching.encControl ?? matching.encReport)!.total) : "—"}</td>
+            <td>{last ? `Last reconciled ${last.asOfDate}` : missing.length ? `Missing ${missing.join(", ")}${canReviewZero ? " · review or confirm zero" : ""}` : "Ready to review"}</td>
+            <td><button type="button" className="tinyButton" aria-pressed={selected === code} onClick={() => setDraft((old) => ({ ...old, selectedAccount: code }))}>{selected === code ? "Open" : "Review account"}</button></td>
           </tr>;
         })}</tbody>
       </table></div>
     </article> : null}
-    {active && draft.ytd && draft.enc ? <AccountReview key={`${selected}:${revision}`} {...props}
+    {active ? <AccountReview key={`${selected}:${revision}`} {...props}
       unimarketLines={unimarketSource?.file === unimarket ? unimarketSource?.lines : undefined} files={{
-      ytdFile: new File([active.ytdText], draft.ytd.name, { type: "text/csv" }),
-      encControlFile: new File([active.encText], draft.enc.name, { type: "text/csv" }),
+      accountCode: selected,
+      ytdFile: active.ytdText && draft.ytd ? new File([active.ytdText], draft.ytd.name, { type: "text/csv" }) : undefined,
+      encControlFile: active.encText && draft.enc ? new File([active.encText], draft.enc.name, { type: "text/csv" }) : undefined,
       encDetailFile: draft.workbooks[selected],
       ytdText: active.ytdText,
       encControl: active.encControl,
