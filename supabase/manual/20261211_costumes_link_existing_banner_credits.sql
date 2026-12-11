@@ -13,7 +13,7 @@ declare
   account_ytd numeric;
   keys constant text[] := array[
     'banner|2027|2AC230|U001|11305|A0|I0548226|11/02/2026 11:59:59 PM|11/03/2026 2:14:03 PM|INNC|-27.48|-|AMAZON CAPITAL SERVICES|1',
-    'banner|2027|2AC230|U001|11305|A0|I0548250|11/03/2026 11:59:59 PM|11/03/2026 2:19:03 PM|INEC|-23.99|-|AMAZON CAPITAL SERVICES|1'
+    'banner|2027|2AC230|U001|11305|A0|I0548250|11/03/2026 12:49:59 PM|11/03/2026 2:19:03 PM|INEC|-23.99|-|AMAZON CAPITAL SERVICES|1'
   ];
 begin
   select p.id, a.id into strict original_po, original_allocation
