@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { bannerRuleRelievesEncumbrance } from "@/lib/banner-rule-class";
+import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import { parseArgosEncControlCsv, parseArgosYtdControlCsv, parseBannerFinanceEncWorkbook } from "@/lib/banner-reconciliation-files";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { parseDateInput, ensurePurchasePmOrAdminAccess, syncInstitutionalBudget, ensureOrganizationPmOrAdminAccess } from "@/app/procurement/actions/_shared";
@@ -262,6 +263,8 @@ export async function importBannerAccountReconciliationAction(
       if (!purchaseId || !purchaseAllocationId || !sourceLineKey || !documentNumber || !transactionDate || !Number.isFinite(amount) || amount === 0) {
         return err("Every kept line needs a matching PO, document number, date, amount, and allocation.");
       }
+      const expenseReference = getBannerExpenseReference({ documentNumber, description });
+      if (expenseReference) return err(`${expenseReference} belongs in Credit Cards, not in a PO import. Refresh reconciliation and review the files again.`);
       rows.push({
         purchaseId,
         purchaseAllocationId,

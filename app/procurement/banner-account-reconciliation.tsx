@@ -15,6 +15,7 @@ import {
   type BannerFinanceEncReport
 } from "@/lib/banner-reconciliation-files";
 import { formatCurrency } from "@/lib/format";
+import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import type { BannerImportDuplicate, BannerPoMatchCandidate, BannerReconciliationPeriod } from "@/lib/db";
 
 type ReviewRow = CsvInvoiceRow & { disposition: "keep" | "skip"; purchaseId: string };
@@ -42,13 +43,17 @@ export function BannerAccountReconciliation({ fiscalYearId, candidates, duplicat
 
   const reviewedRows = useMemo(() => rows.map((row) => {
     const duplicate = duplicateByKey.get(row.sourceLineKey) ?? null;
-    const expenseLine = /^(EX|EC)\d+/i.test(row.documentNumber);
+    const expenseReference = getBannerExpenseReference(row);
+    const expenseLine = expenseReference !== null;
     const options = candidates.filter((candidate) => candidate.accountCode.toUpperCase() === row.accountCode.toUpperCase());
-    return { row, duplicate, expenseLine, options };
+    return { row, duplicate, expenseLine, expenseReference, options };
   }), [candidates, duplicateByKey, rows]);
   const documentGroups = useMemo(() => {
     const groups = new Map<string, typeof reviewedRows>();
-    for (const entry of reviewedRows) groups.set(entry.row.documentNumber, [...(groups.get(entry.row.documentNumber) ?? []), entry]);
+    for (const entry of reviewedRows) {
+      if (entry.expenseLine) continue;
+      groups.set(entry.row.documentNumber, [...(groups.get(entry.row.documentNumber) ?? []), entry]);
+    }
     return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [reviewedRows]);
   const duplicateCount = reviewedRows.filter((entry) => entry.duplicate).length;
@@ -99,7 +104,7 @@ export function BannerAccountReconciliation({ fiscalYearId, candidates, duplicat
   }
   function assignDocument(documentNumber: string, value: string) {
     const candidate = candidateForValue(value);
-    setRows((current) => current.map((row) => row.documentNumber === documentNumber ? { ...row, purchaseAllocationId: candidate?.purchaseAllocationId ?? "", purchaseId: candidate?.purchaseId ?? "" } : row));
+    setRows((current) => current.map((row) => row.documentNumber === documentNumber && row.disposition === "keep" ? { ...row, purchaseAllocationId: candidate?.purchaseAllocationId ?? "", purchaseId: candidate?.purchaseId ?? "" } : row));
     setYtdImported(false);
   }
 
@@ -113,7 +118,7 @@ export function BannerAccountReconciliation({ fiscalYearId, candidates, duplicat
       const parsed = rowsFromBannerCsv(text);
       const nextRows: ReviewRow[] = parsed.map((row) => {
         const duplicate = duplicateByKey.has(row.sourceLineKey);
-        const expenseLine = /^(EX|EC)\d+/i.test(row.documentNumber);
+        const expenseLine = getBannerExpenseReference(row) !== null;
         const options = candidates.filter((candidate) => candidate.accountCode.toUpperCase() === row.accountCode.toUpperCase());
         const mappedPurchases = duplicatePurchasesByDocument.get(row.documentNumber) ?? new Set<string>();
         const mappedOptions = options.filter((option) => mappedPurchases.has(option.purchaseId));
@@ -122,7 +127,7 @@ export function BannerAccountReconciliation({ fiscalYearId, candidates, duplicat
       });
       setYtdControl(control);
       setRows(nextRows);
-      setYtdImported(nextRows.every((row) => duplicateByKey.has(row.sourceLineKey) || /^(EX|EC)\d+/i.test(row.documentNumber)));
+      setYtdImported(nextRows.every((row) => duplicateByKey.has(row.sourceLineKey) || getBannerExpenseReference(row) !== null));
     } catch (error) {
       setRows([]);
       setYtdControl(null);
@@ -195,6 +200,17 @@ export function BannerAccountReconciliation({ fiscalYearId, candidates, duplicat
           const total = entries.reduce((sum, entry) => sum + entry.row.amount, 0);
           return <details className="bannerDocumentGroup" key={documentNumber}><summary><span><strong>{documentNumber}</strong><small>{entries.length} line{entries.length === 1 ? "" : "s"} · Account {entries[0]?.row.accountCode || "—"}</small></span><strong className={total < 0 ? "creditAmount" : ""}>{formatCurrency(total)}</strong>{active.length === 0 ? <span className="statusChip status-statement_paid">Already handled</span> : <label onClick={(event) => event.stopPropagation()}>Assign entire document<select value={selected} onChange={(event) => assignDocument(documentNumber, event.target.value)}><option value="">Select PO</option>{options.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}</select></label>}</summary><div className="bannerDocumentLines">{entries.map(({ row, duplicate, expenseLine, options: lineOptions }) => <div className="bannerDocumentLine" key={row.sourceLineKey}><span>{row.transactionDate}<small>{row.description || "Banner transaction"} · {row.ruleClassCode || "No rule class"}</small></span><strong className={row.amount < 0 ? "creditAmount" : ""}>{formatCurrency(row.amount)}</strong>{duplicate ? <span>Duplicate · {duplicate.poNumber ?? "PO"}</span> : expenseLine ? <span>Credit Cards workflow</span> : <select aria-label={`PO for ${row.documentNumber} ${row.description}`} value={row.purchaseAllocationId} onChange={(event) => chooseCandidate(row.sourceLineKey, event.target.value)}><option value="">Select PO</option>{lineOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}</select>}</div>)}</div></details>;
         })}</div>
+        {reviewedRows.some((entry) => entry.expenseLine) ? (
+          <details className="bannerDocumentGroup">
+            <summary>Card expenses — no PO needed</summary>
+            <p className="helperText">These lines still count toward Banner YTD. Verify them in Credit Cards if the account balance differs.</p>
+            <ul>
+              {reviewedRows.filter((entry) => entry.expenseLine).map(({ row, expenseReference }) => (
+                <li key={row.sourceLineKey}>{expenseReference} · {row.documentNumber} · {formatCurrency(row.amount)}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
         <form action={importAction} className="bannerReconciliationFooter"><input type="hidden" name="rowsJson" value={JSON.stringify(importRows)} /><span><strong>{readyCount}</strong> ready · <strong>{needsReviewCount}</strong> still need a PO</span><button type="submit" className="buttonLink buttonPrimary" disabled={importPending || importRows.length === 0 || needsReviewCount > 0}>{importPending ? "Importing…" : "Import reviewed YTD lines"}</button></form>
         {importState.message ? <p className={importState.ok ? "successNote" : "errorNote"} role="status">{importState.message}</p> : null}{ytdImported ? <p className="successNote">YTD import is ready for the final server comparison.</p> : null}
       </article> : null}

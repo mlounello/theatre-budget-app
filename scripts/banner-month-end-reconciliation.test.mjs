@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import ts from "typescript";
 import { readDirSources } from "./_db-source.mjs";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
@@ -38,4 +39,24 @@ test("server finalization independently compares current app totals before closi
   assert.match(actions, /v_actuals_by_banner_code/);
   assert.match(actions, /banner_reconciliation_periods/);
   assert.match(actions, /The account cannot be marked reconciled/);
+});
+
+test("Argos journal rows with EX references are card activity, not PO lines", async () => {
+  const source = await read("lib/banner-expense-reference.ts");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  });
+  const { getBannerExpenseReference } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+  const classify = (documentNumber, description) => getBannerExpenseReference({ documentNumber, description });
+  assert.equal(classify("X000802", "EX006957"), "EX006957");
+  assert.equal(classify("X000966", "Card payment (ex007183)"), "EX007183");
+  assert.equal(classify("EC002753", "Card payment"), "EC002753");
+  assert.equal(classify("I0548663", "Amazon Capital Services"), null);
+  assert.equal(classify("X000802", "Adjustment TEX006957 or EX0069578"), null);
+
+  const drawer = await read("app/procurement/banner-account-reconciliation.tsx");
+  assert.match(drawer, /if \(entry.expenseLine\) continue/);
+  assert.match(drawer, /Card expenses — no PO needed/);
+  const actions = await read("app/procurement/actions/invoices.ts");
+  assert.match(actions, /if \(expenseReference\) return err/);
 });
