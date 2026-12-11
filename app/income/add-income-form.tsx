@@ -1,10 +1,11 @@
 "use client";
 
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import { useActionState, useEffect, useMemo, useState } from "react";
 import { createIncomeEntryAction, type ActionState } from "@/app/income/actions";
 import type { AccountCodeOption, FiscalYearOption, OrganizationOption, ProductionCategoryOption, RevenuePerformanceRow } from "@/lib/db";
 
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
+const emptyReceipt = { lineName: "", referenceNumber: "", amount: "", receivedOn: "" };
 
 export function AddIncomeForm({
   organizations,
@@ -21,11 +22,13 @@ export function AddIncomeForm({
   revenueTargets: RevenuePerformanceRow[];
   productionCategoryOptions: ProductionCategoryOption[];
 }) {
-  const [state, formAction] = useActionState(createIncomeEntryAction, initialState);
-  const formRef = useRef<HTMLFormElement | null>(null);
+  const [state, formAction, pending] = useActionState(createIncomeEntryAction, initialState);
   const [fiscalYearId, setFiscalYearId] = useState(defaultFiscalYearId);
   const [organizationId, setOrganizationId] = useState("");
   const [accountCodeId, setAccountCodeId] = useState("");
+  const [incomeType, setIncomeType] = useState("ticket_sales");
+  const [productionCategoryId, setProductionCategoryId] = useState("");
+  const [receipt, setReceipt] = useState(emptyReceipt);
   const filteredOrganizations = useMemo(() => {
     const preferred = new Map<string, OrganizationOption>();
     for (const organization of organizations) {
@@ -51,15 +54,15 @@ export function AddIncomeForm({
   );
 
   useEffect(() => {
-    if (state.ok && state.message && formRef.current) {
-      formRef.current.reset();
-      setOrganizationId("");
-      setAccountCodeId("");
-    }
+    if (state.ok && state.message) setReceipt(emptyReceipt);
   }, [state]);
 
+  function updateReceipt(field: keyof typeof emptyReceipt, value: string) {
+    setReceipt((current) => ({ ...current, [field]: value }));
+  }
+
   return (
-    <form className="requestForm" action={formAction} ref={formRef}>
+    <form className="requestForm" action={formAction}>
       {state.message ? (
         <p className={state.ok ? "successNote" : "errorNote"} key={state.timestamp}>
           {state.message}
@@ -97,7 +100,7 @@ export function AddIncomeForm({
 
       <label>
         Revenue Type
-        <select name="incomeType" defaultValue="ticket_sales" required>
+        <select name="incomeType" value={incomeType} onChange={(event) => setIncomeType(event.target.value)} required>
           <option value="ticket_sales">Ticket Sales</option>
           <option value="donation">Donation</option>
           <option value="other">Other Revenue</option>
@@ -105,7 +108,7 @@ export function AddIncomeForm({
       </label>
       <label>
         Production Category (optional)
-        <select name="productionCategoryId" defaultValue="">
+        <select name="productionCategoryId" value={productionCategoryId} onChange={(event) => setProductionCategoryId(event.target.value)}>
           <option value="">Unassigned</option>
           {productionCategoryOptions.map((category) => (
             <option key={category.id} value={category.id}>
@@ -131,26 +134,26 @@ export function AddIncomeForm({
 
       <label>
         Description
-        <input name="lineName" placeholder="Optional (auto-filled from type if blank)" />
+        <input name="lineName" value={receipt.lineName} onChange={(event) => updateReceipt("lineName", event.target.value)} placeholder="Optional (auto-filled from type if blank)" />
       </label>
 
       <label>
         Reference
-        <input name="referenceNumber" placeholder="Optional (donor, batch ID, etc.)" />
+        <input name="referenceNumber" value={receipt.referenceNumber} onChange={(event) => updateReceipt("referenceNumber", event.target.value)} placeholder="Optional (donor, batch ID, etc.)" />
       </label>
 
       <label>
         Amount
-        <input name="amount" type="number" step="0.01" required />
+        <input name="amount" type="number" step="0.01" value={receipt.amount} onChange={(event) => updateReceipt("amount", event.target.value)} required />
       </label>
 
       <label>
         Received On
-        <input name="receivedOn" type="date" />
+        <input name="receivedOn" type="date" value={receipt.receivedOn} onChange={(event) => updateReceipt("receivedOn", event.target.value)} />
       </label>
 
-      <button type="submit" className="buttonLink buttonPrimary">
-        Post Revenue
+      <button type="submit" className="buttonLink buttonPrimary" disabled={pending}>
+        {pending ? "Posting…" : "Post Revenue"}
       </button>
     </form>
   );
