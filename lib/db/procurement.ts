@@ -97,11 +97,15 @@ export type BannerReconciliationPeriod = {
 };
 
 export type BannerImportDuplicate = {
-  sourceLineKey: string;
+  sourceLineKey: string | null;
   purchaseId: string;
+  purchaseAllocationId: string;
   title: string;
   poNumber: string | null;
   documentNumber: string;
+  transactionDate: string;
+  amount: number;
+  ruleClassCode: string | null;
 };
 
 export type ProcurementReceiptRow = {
@@ -620,8 +624,7 @@ export async function getBannerAccountReconciliationData(fiscalYearId: string): 
       .order("title", { ascending: true }),
     supabase
       .from("purchase_invoice_transactions")
-      .select("source_line_key, purchase_id, document_number, purchases!inner(title, po_number, fiscal_year_id)")
-      .not("source_line_key", "is", null)
+      .select("source_line_key, purchase_id, purchase_allocation_id, document_number, transaction_date, amount, rule_class_code, purchases!inner(title, po_number, fiscal_year_id)")
       .is("voided_at", null)
       .eq("purchases.fiscal_year_id", fiscalYearId),
     supabase
@@ -693,13 +696,16 @@ export async function getBannerAccountReconciliationData(fiscalYearId: string): 
   const duplicates: BannerImportDuplicate[] = (duplicatesResponse.data ?? []).flatMap((row) => {
     const purchase = Array.isArray(row.purchases) ? row.purchases[0] : row.purchases;
     const sourceLineKey = (row.source_line_key as string | null) ?? null;
-    if (!sourceLineKey) return [];
     return [{
       sourceLineKey,
       purchaseId: row.purchase_id as string,
+      purchaseAllocationId: row.purchase_allocation_id as string,
       title: purchase?.title ?? "Existing PO",
       poNumber: (purchase?.po_number as string | null) ?? null,
-      documentNumber: row.document_number as string
+      documentNumber: row.document_number as string,
+      transactionDate: String(row.transaction_date),
+      amount: asNumber(row.amount),
+      ruleClassCode: row.rule_class_code
     }];
   });
   const periods: BannerReconciliationPeriod[] = ((periodsResponse.data ?? []) as Array<Record<string, unknown>>).map((row) => {

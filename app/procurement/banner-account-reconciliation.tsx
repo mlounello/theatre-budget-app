@@ -17,6 +17,7 @@ import {
 } from "@/lib/banner-reconciliation-files";
 import { formatCurrency } from "@/lib/format";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
+import { findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting, projectBannerEncumbrance } from "@/lib/banner-import-preflight";
 import { bannerOrgDraft, type BannerOrgDraft, type BannerReviewChoices } from "@/lib/banner-review-drafts";
 import { buildUnimarketMatcher, parseUnimarketOrderLines } from "@/lib/unimarket-po-suggestions";
 import type { BannerImportDuplicate, BannerPoMatchCandidate, BannerReconciliationPeriod } from "@/lib/db";
@@ -70,6 +71,8 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   const [ytdControl, setYtdControl] = useState<ArgosYtdControl | null>(() => files ? parseArgosYtdControlCsv(files.ytdText) : null);
   const [encControl, setEncControl] = useState<ArgosEncControl | null>(files?.encControl ?? null);
   const [encReport, setEncReport] = useState<BannerFinanceEncReport | null>(files?.encReport ?? null);
+  const [accountYtdFile, setAccountYtdFile] = useState<File>();
+  const [accountEncFile, setAccountEncFile] = useState<File>();
   const [manualEnc, setManualEnc] = useState<Record<string, string>>(choices?.enc ?? {});
   function setEncAssignments(update: (current: Record<string, string>) => Record<string, string>) {
     const next = update(manualEnc);
@@ -78,7 +81,15 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   }
   const [parseError, setParseError] = useState("");
   const [ytdImported, setYtdImported] = useState(false);
-  const [importState, importAction, importPending] = useActionState(importBannerAccountReconciliationAction, initialState);
+  const [importState, importAction, importPending] = useActionState(async (previous: ActionState, form: FormData) => {
+    const ytdFile = files?.ytdFile ?? accountYtdFile;
+    const encFile = files?.encDetailFile ?? accountEncFile;
+    if (ytdFile && encFile) {
+      form.set("ytdEvidenceFile", ytdFile);
+      form.set("encEvidenceFile", encFile);
+    }
+    return importBannerAccountReconciliationAction(previous, form);
+  }, initialState);
   const [finalState, finalAction, finalPending] = useActionState(async (previous: ActionState, form: FormData) => {
     if (files) {
       form.set("ytdFile", files.ytdFile);
@@ -111,11 +122,29 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   const expenseCount = reviewedRows.filter((entry) => entry.expenseLine && !entry.duplicate).length;
   const readyCount = reviewedRows.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep" && entry.row.purchaseId && entry.row.purchaseAllocationId).length;
   const needsReviewCount = reviewedRows.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep" && (!entry.row.purchaseId || !entry.row.purchaseAllocationId)).length;
-  const importRows = reviewedRows.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep" && entry.row.purchaseId && entry.row.purchaseAllocationId).map(({ row }) => row);
+  const importRows = reviewedRows.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep" && entry.row.purchaseId && entry.row.purchaseAllocationId).map(({ row }) => {
+    const evidence = encReport && hasBannerEncAdjustmentEvidence(row, rows, encReport.rows);
+    return { ...row, relievesEncumbrance: row.relievesEncumbrance || Boolean(evidence), bannerEncEvidence: Boolean(evidence) };
+  });
   const candidateByAllocation = useMemo(() => new Map(candidates.map((candidate) => [candidate.purchaseAllocationId, candidate])), [candidates]);
+  const legacyByLine = useMemo(() => {
+    const scopeIds = new Set(candidates.filter((candidate) => candidate.accountCode === ytdControl?.accountCode &&
+      candidate.organizationCode === ytdControl?.organizationCode).map((candidate) => candidate.purchaseAllocationId));
+    const legacy = duplicates.filter((entry) => isLegacyBannerPosting(entry.sourceLineKey) && scopeIds.has(entry.purchaseAllocationId));
+    return new Map(reviewedRows.flatMap(({ row, duplicate, expenseLine }) => {
+      if (duplicate || expenseLine) return [];
+      const matches = findLegacyBannerPostings(legacy, row);
+      return matches.length ? [[row.sourceLineKey, matches] as const] : [];
+    }));
+  }, [candidates, duplicates, reviewedRows, ytdControl]);
+  function poHref(purchaseId: string, poNumber: string) {
+    const params = new URLSearchParams({ fiscalYearId, pr_queue: "all", pr_q: poNumber, pr_edit: purchaseId });
+    return `/procurement?${params}`;
+  }
   const duplicatePurchasesByDocument = useMemo(() => {
     const map = new Map<string, Set<string>>();
     for (const duplicate of duplicates) {
+      if (!duplicate.sourceLineKey) continue;
       const key = duplicate.documentNumber.toUpperCase();
       const current = map.get(key) ?? new Set<string>();
       current.add(duplicate.purchaseId);
@@ -204,6 +233,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   }
 
   async function loadYtdFile(file: File | undefined) {
+    setAccountYtdFile(file);
     if (!file) return;
     setParseError("");
     setYtdImported(false);
@@ -227,6 +257,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     catch (error) { setEncControl(null); setParseError(error instanceof Error ? error.message : "The ENC control CSV could not be read."); }
   }
   async function loadEncDetailFile(file: File | undefined) {
+    setAccountEncFile(file);
     if (!file) return;
     setParseError("");
     try {
@@ -244,6 +275,18 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     (!encControl.organizationCode || encControl.organizationCode === ytdControl.organizationCode) &&
     (!encControl.fiscalYear || encControl.fiscalYear === ytdControl.fiscalYear));
   const encControlsMatch = Boolean(encControl && encReport && centsEqual(encControl.total, encReport.total) && (encReport.reportedTotal === null || centsEqual(encReport.total, encReport.reportedTotal)));
+  const importLinesByAllocation = new Map<string, ReviewRow[]>();
+  for (const row of importRows) importLinesByAllocation.set(row.purchaseAllocationId, [...(importLinesByAllocation.get(row.purchaseAllocationId) ?? []), row]);
+  const encProjection = encOptions.map((candidate) => ({
+    candidate,
+    expected: expectedEncByAllocation.find((entry) => entry.candidate.purchaseAllocationId === candidate.purchaseAllocationId)?.expected ?? 0,
+    projected: projectBannerEncumbrance(candidate.encumberedAmount, importLinesByAllocation.get(candidate.purchaseAllocationId) ?? [])
+  }));
+  const encProjectionMismatch = scopesMatch && encControlsMatch && !unresolvedEncDocuments.length &&
+    encProjection.some(({ expected, projected }) => Math.round(expected * 100) !== Math.round(projected * 100));
+  const accountImportBlocked = legacyByLine.size > 0 || Boolean(encReport && (
+    !scopesMatch || !encControlsMatch || unresolvedEncDocuments.length > 0 || encProjectionMismatch
+  ));
   const ytdReady = Boolean(ytdControl && (ytdImported || (readyCount === 0 && needsReviewCount === 0)));
   const canFinalize = Boolean(ytdReady && scopesMatch && encControlsMatch && unresolvedEncDocuments.length === 0 && needsReviewCount === 0);
 
@@ -264,7 +307,8 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
         {encReport ? <article className="panel bannerStepEnc">
           <div className="invoiceTransactionEntryHeader"><div><h3>3. Verify encumbrance documents</h3><p className="helperText">PO documents map automatically by PO number. Invoice and credit documents reuse the PO chosen in the YTD import. Resolve only the remaining exceptions.</p></div><span className={unresolvedEncDocuments.length === 0 ? "statusChip status-paid" : "statusChip status-needs_attention"}>{unresolvedEncDocuments.length} Unresolved ENC documents</span></div>
           <div className="bannerEncDocuments">{encReport.documents.filter((document) => Math.abs(document.amount) > 0.001).map((document) => <div className="bannerEncDocument" key={document.documentNumber}><span><strong>{document.documentNumber}</strong><small>{document.lineCount} line{document.lineCount === 1 ? "" : "s"} · {document.ruleClassCodes.join(", ") || "No rule class"}</small></span><strong className={document.amount < 0 ? "creditAmount" : ""}>{formatCurrency(document.amount)}</strong><select aria-label={`PO for ENC document ${document.documentNumber}`} value={encAssignments[document.documentNumber] ?? ""} onChange={(event) => setEncAssignments((current) => ({ ...current, [document.documentNumber]: event.target.value }))}><option value="">Select matching PO</option>{encOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{poOptionLabel(candidate)}</option>)}</select></div>)}</div>
-          {expectedEncByAllocation.length > 0 ? <div className="bannerEncComparison"><strong>ENC by PO</strong>{expectedEncByAllocation.map(({ candidate, expected }) => <span key={candidate.purchaseAllocationId} className={centsEqual(candidate.encumberedAmount, expected) ? "isMatch" : "isMismatch"}>{candidate.poNumber}: Banner {formatCurrency(expected)} · App {formatCurrency(candidate.encumberedAmount)}</span>)}</div> : null}
+          {expectedEncByAllocation.length > 0 ? <div className="bannerEncComparison"><strong>ENC by PO</strong>{encProjection.filter(({ candidate, expected, projected }) => expected || projected || candidate.encumberedAmount || importLinesByAllocation.has(candidate.purchaseAllocationId)).map(({ candidate, expected, projected }) => <span key={candidate.purchaseAllocationId} className={Math.round(projected * 100) === Math.round(expected * 100) ? "isMatch" : "isMismatch"}>{candidate.poNumber}: Banner {formatCurrency(expected)} · App now {formatCurrency(candidate.encumberedAmount)} · After proposed import {formatCurrency(projected)}</span>)}</div> : null}
+          {encProjectionMismatch ? <p className="errorNote">The proposed import does not match Banner ENC. Review existing postings and ENC exceptions before importing.</p> : null}
         </article> : null}
         <article className="panel bannerFinalizePanel bannerStepFinalize"><h3>4. Save the reconciled period</h3><p className="helperText">The server rechecks the complete account, including card expenses, before it saves. A period cannot close with a YTD or ENC difference.</p>{finalState.message ? <p className={finalState.ok ? "successNote" : "errorNote"} role="status">{finalState.message}</p> : null}<button type="submit" className="buttonLink buttonPrimary" disabled={finalPending || !canFinalize}>{finalPending ? "Checking totals…" : "Save reconciled period"}</button>{!canFinalize ? <small>Load matching files, import the reviewed YTD lines, and resolve every non-zero ENC document first.</small> : null}</article>
       </form>
@@ -273,6 +317,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
         {unimarketMatcher ? <p className="helperText">{unimarketMatcher.lineCount
           ? `Unimarket: ${unimarketMatcher.lineCount} order lines for this account. Suggestions don’t assign or import anything until you act.`
           : "No Unimarket order lines match this fiscal year, organization, and account."}</p> : null}
+        {legacyByLine.size > 0 ? <p className="errorNote">{legacyByLine.size} lines may already be posted without an import reference. Open the flagged documents and check the linked POs before importing.</p> : null}
         <div className="bannerDocumentGroups">{documentGroups.map(([documentNumber, entries]) => {
           const active = entries.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep");
           const options = entries[0]?.options ?? [];
@@ -280,11 +325,16 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
           const selected = assignments.size === 1 && active.every((entry) => entry.row.purchaseAllocationId) ? [...assignments][0] : "";
           const total = entries.reduce((sum, entry) => sum + entry.row.amount, 0);
           const documentRows = entries.map((entry) => entry.row);
+          const linkedPos = new Map(entries.flatMap(({ row, duplicate }) =>
+            [duplicate, ...(legacyByLine.get(row.sourceLineKey) ?? []), candidateByAllocation.get(row.purchaseAllocationId)]
+              .flatMap((entry) => entry?.poNumber ? [[entry.purchaseId, entry.poNumber] as const] : [])
+          ));
           const suggestion = active.length === entries.length && !selected ? unimarketMatcher?.document(documentRows) : null;
           const documentSuggestion = suggestion && [...assignments].every((id) => id === suggestion.allocationId) ? suggestion : null;
           return <details className="bannerDocumentGroup" key={documentNumber}>
             <summary>
               <span><strong>{documentNumber}</strong><small>{entries.length} line{entries.length === 1 ? "" : "s"} · Account {entries[0]?.row.accountCode || "—"}</small>
+                {linkedPos.size ? <small>PO: {[...linkedPos].map(([purchaseId, poNumber]) => <a key={purchaseId} href={poHref(purchaseId, poNumber)} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()}> {poNumber} </a>)}</small> : null}
                 {documentSuggestion ? <small>Suggested: {documentSuggestion.po} · {documentSuggestion.evidence}</small> : null}
               </span>
               <strong className={total < 0 ? "creditAmount" : ""}>{formatCurrency(total)}</strong>
@@ -307,6 +357,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
               return <div className="bannerDocumentLine" key={row.sourceLineKey}>
                 <span>{row.transactionDate}<small>{row.description || "Banner transaction"} · {row.ruleClassCode || "No rule class"}</small>
                   {lineSuggestion ? <small>Suggested: {lineSuggestion.po} · {lineSuggestion.evidence}</small> : null}
+                  {legacyByLine.get(row.sourceLineKey)?.map((entry) => entry.poNumber ? <small key={entry.purchaseId}>Possible existing posting on <a href={poHref(entry.purchaseId, entry.poNumber)} target="_blank" rel="noopener noreferrer">{entry.poNumber}</a></small> : null)}
                 </span>
                 <strong className={row.amount < 0 ? "creditAmount" : ""}>{formatCurrency(row.amount)}</strong>
                 {duplicate ? <span>Duplicate · {duplicate.poNumber ?? "PO"}</span> : <div>
@@ -331,7 +382,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
             </ul>
           </details>
         ) : null}
-        <form action={importAction} className="bannerReconciliationFooter"><input type="hidden" name="fiscalYearId" value={fiscalYearId} /><input type="hidden" name="rowsJson" value={JSON.stringify(importRows)} /><span><strong>{readyCount}</strong> ready · <strong>{needsReviewCount}</strong> still need a PO</span><button type="submit" className="buttonLink buttonPrimary" disabled={importPending || importRows.length === 0 || needsReviewCount > 0}>{importPending ? "Importing…" : "Import reviewed YTD lines"}</button></form>
+        <form action={importAction} className="bannerReconciliationFooter"><input type="hidden" name="fiscalYearId" value={fiscalYearId} /><input type="hidden" name="rowsJson" value={JSON.stringify(importRows)} /><span><strong>{readyCount}</strong> mapped · <strong>{needsReviewCount}</strong> still need a PO</span><button type="submit" className="buttonLink buttonPrimary" disabled={importPending || importRows.length === 0 || needsReviewCount > 0 || accountImportBlocked}>{importPending ? "Importing…" : "Import reviewed YTD lines"}</button></form>
         {importState.message ? <p className={importState.ok ? "successNote" : "errorNote"} role="status">{importState.message}</p> : null}{ytdImported ? <p className="successNote">YTD import is ready for the final server comparison.</p> : null}
       </article> : null}
       {periods.length > 0 ? <article className="panel bannerStepHistory"><h3>Recent reconciled periods</h3><div className="bannerPeriodHistory">{periods.slice(0, 12).map((period) => <span key={period.id}><strong>{period.organizationCode} {period.accountCode}</strong><small>{period.asOfDate} · YTD {formatCurrency(period.appYtdTotal)} · ENC {formatCurrency(period.appEncTotal)}</small><span className="statusChip status-paid">Reconciled</span></span>)}</div></article> : null}

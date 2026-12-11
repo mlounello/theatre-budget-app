@@ -7,6 +7,24 @@ import { readDirSources } from "./_db-source.mjs";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
+test("Costumes preflight catches legacy credits and distinguishes two identical adjustment amounts", async () => {
+  const { outputText } = ts.transpileModule(await read("lib/banner-import-preflight.ts"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  });
+  const { findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, projectBannerEncumbrance } =
+    await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+  const credit = { documentNumber: "I0548250", transactionDate: "2026-11-03", amount: -23.99, ruleClassCode: "INEC" };
+  assert.equal(findLegacyBannerPostings([{ ...credit, ruleClassCode: null }], credit).length, 1);
+  assert.equal(findLegacyBannerPostings([{ ...credit, transactionDate: "2026-11-04" }], credit).length, 0);
+  const expense = { documentNumber: "I0548403", transactionDate: "2026-11-06", amount: 9.99, ruleClassCode: "ADEI" };
+  const previous = { ...expense, documentNumber: "I0548137", transactionDate: "2026-10-30" };
+  const actual = [{ ...expense, amount: -9.99 }, { ...previous, amount: 0 }];
+  assert.equal(hasBannerEncAdjustmentEvidence(expense, [expense, previous], actual), true);
+  assert.equal(hasBannerEncAdjustmentEvidence(previous, [expense, previous], actual), false);
+  assert.equal(hasBannerEncAdjustmentEvidence(expense, [expense, expense], actual), false);
+  assert.equal(projectBannerEncumbrance(104.94, [-29.98, -25.98, 12.99, 19.99, 9.99].map((amount) => ({ amount, relievesEncumbrance: true }))), 117.93);
+});
+
 test("month-end reconciliation stores dated account snapshots without changing financial lines", async () => {
   const migration = await read("supabase/migrations/20261104120000_banner_month_end_reconciliation.sql");
   assert.match(migration, /create table if not exists app_theatre_budget\.banner_reconciliation_periods/);

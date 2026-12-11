@@ -94,6 +94,19 @@ function csvRecords(text: string): Array<Record<string, string>> {
   return rows.slice(1).map((cells) => Object.fromEntries(headers.map((header, index) => [header, cells[index]?.trim() ?? ""])));
 }
 
+export function parseArgosPostingEvidence(text: string) {
+  return csvRecords(text).flatMap((record) => {
+    const amount = money(record.TRANS_AMT);
+    if (amount === null || !record.DOC_CODE) return [];
+    return [{
+      documentNumber: record.DOC_CODE.toUpperCase(),
+      transactionDate: isoDate(record.TRANS_DATE),
+      amount: record.DR_CR_IND === "-" ? -Math.abs(amount) : amount,
+      ruleClassCode: (record.RULE_CLASS_CODE || record.RULE_CLASS || record.RUCL_CODE || "").toUpperCase()
+    }];
+  });
+}
+
 /** Keep original column values and row order so per-account duplicate keys don't change. */
 export function splitArgosCsvByAccount(text: string, kind: "ytd" | "enc"): Map<string, string> {
   const [header, ...rows] = parseCsv(text);

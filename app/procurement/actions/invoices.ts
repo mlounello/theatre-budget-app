@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { bannerRuleRelievesEncumbrance } from "@/lib/banner-rule-class";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
-import { parseArgosEncControlCsv, parseArgosYtdControlCsv, parseBannerFinanceEncWorkbook } from "@/lib/banner-reconciliation-files";
+import { parseArgosEncControlCsv, parseArgosPostingEvidence, parseArgosYtdControlCsv, parseBannerFinanceEncWorkbook } from "@/lib/banner-reconciliation-files";
+import { findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting } from "@/lib/banner-import-preflight";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { parseDateInput, ensurePurchasePmOrAdminAccess, syncInstitutionalBudget, ensureOrganizationPmOrAdminAccess } from "@/app/procurement/actions/_shared";
 
@@ -91,6 +92,7 @@ type ImportedInvoiceTransaction = {
   amount: number;
   ruleClassCode: string | null;
   relievesEncumbrance: boolean;
+  bannerEncEvidence?: boolean;
 };
 
 export async function importPurchaseInvoiceTransactionsAction(
@@ -285,7 +287,8 @@ export async function importBannerAccountReconciliationAction(
         description: description || undefined,
         amount: Math.round(amount * 100) / 100,
         ruleClassCode,
-        relievesEncumbrance
+        relievesEncumbrance,
+        bannerEncEvidence: candidate.bannerEncEvidence === true
       });
     }
 
@@ -297,6 +300,25 @@ export async function importBannerAccountReconciliationAction(
     if (scopes.size !== 1 || !scope?.org || !scope.account || scope.prefix !== "banner" ||
         !await matchesBannerFiscalYear(supabase, fiscalYearId, scope.year ?? "")) {
       return err("Import one organization and account at a time, for the selected fiscal year.");
+    }
+
+    if (rows.some((row) => row.bannerEncEvidence)) {
+      const ytdFile = formData.get("ytdEvidenceFile");
+      const encFile = formData.get("encEvidenceFile");
+      if (!(ytdFile instanceof File) || !(encFile instanceof File)) return err("Attach both financial reports to verify the ENC adjustment.");
+      const ytdText = await ytdFile.text();
+      const ytd = parseArgosYtdControlCsv(ytdText);
+      const enc = parseBannerFinanceEncWorkbook(await encFile.arrayBuffer());
+      if ([ytd, enc].some((report) => report.organizationCode !== scope.org || report.accountCode !== scope.account || report.fiscalYear !== scope.year)) {
+        return err("The ENC evidence must match the import's organization, account and fiscal year.");
+      }
+      const postings = parseArgosPostingEvidence(ytdText);
+      for (const row of rows.filter((entry) => entry.bannerEncEvidence)) {
+        if (!hasBannerEncAdjustmentEvidence(row, postings, enc.rows)) {
+          return err(`${row.documentNumber} does not have a unique matching adjustment in the Banner ENC workbook.`);
+        }
+        row.relievesEncumbrance = true;
+      }
     }
 
     const purchaseIds = [...new Set(rows.map((row) => row.purchaseId))];
@@ -339,6 +361,28 @@ export async function importBannerAccountReconciliationAction(
       for (const entry of existing ?? []) if (entry.source_line_key) existingKeys.add(entry.source_line_key as string);
     }
 
+    const pending = rows.filter((entry) => !existingKeys.has(entry.sourceLineKey));
+    const documents = [...new Set(pending.map((entry) => entry.documentNumber))];
+    for (let index = 0; index < documents.length; index += 25) {
+      const { data: existing, error: legacyError } = await supabase
+        .from("purchase_invoice_transactions")
+        .select("source_line_key, document_number, transaction_date, amount, rule_class_code, purchases!inner(fiscal_year_id), purchase_allocations!inner(account_codes!inner(code), organizations!inner(org_code))")
+        .in("document_number", documents.slice(index, index + 25))
+        .eq("purchases.fiscal_year_id", fiscalYearId)
+        .eq("purchase_allocations.account_codes.code", scope.account)
+        .eq("purchase_allocations.organizations.org_code", scope.org)
+        .is("voided_at", null);
+      if (legacyError) return err(legacyError.message);
+      const legacy = (existing ?? []).filter((line) => isLegacyBannerPosting(line.source_line_key)).map((line) => ({
+        documentNumber: line.document_number,
+        transactionDate: line.transaction_date,
+        amount: Number(line.amount),
+        ruleClassCode: line.rule_class_code
+      }));
+      const conflict = pending.find((line) => findLegacyBannerPostings(legacy, line).length > 0);
+      if (conflict) return err(`${conflict.documentNumber} may already be posted without an import reference. Verify the existing PO before importing. No lines were imported.`);
+    }
+
     let importedCount = 0;
     let duplicateCount = rows.filter((row) => existingKeys.has(row.sourceLineKey)).length;
     const affectedPurchaseIds = new Set<string>();
@@ -353,6 +397,7 @@ export async function importBannerAccountReconciliationAction(
         source_line_key: row.sourceLineKey,
         rule_class_code: row.ruleClassCode,
         relieves_encumbrance: row.relievesEncumbrance,
+        ...(row.bannerEncEvidence ? { banner_enc_evidence: true } : {}),
         created_by_user_id: user.id
       });
       if (error?.code === "23505") {
