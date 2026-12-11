@@ -4,6 +4,15 @@ export function isLegacyBannerPosting(sourceLineKey: string | null) {
   return !sourceLineKey?.startsWith("banner|");
 }
 
+/** Historical Banner keys used amounts like "25.0"; current exports use "25".
+ * Preserve every other field, especially the occurrence for legitimate repeats. */
+export function canonicalBannerSourceKey(key: string): string {
+  const parts = key.split("|");
+  if (parts.length !== 14 || parts[0] !== "banner" || !/^-?\d+(?:\.\d+)?$/.test(parts[10])) return key;
+  parts[10] = parts[10].includes(".") ? parts[10].replace(/0+$/, "").replace(/\.$/, "") : parts[10];
+  return parts.join("|");
+}
+
 export function bannerPostingIdentity(row: Posting) {
   return JSON.stringify([row.documentNumber.trim().toUpperCase(), row.transactionDate, Math.round(row.amount * 100)]);
 }

@@ -7,6 +7,25 @@ import { readDirSources } from "./_db-source.mjs";
 
 const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 
+test("historical Scenic amount formats match current imports without merging distinct lines", async () => {
+  const { outputText } = ts.transpileModule(await read("lib/banner-import-preflight.ts"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
+  });
+  const { canonicalBannerSourceKey } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
+  const key = (document, amount, occurrence = 1, program = "A0") =>
+    `banner|2027|2AC230|U001|11300|${program}|${document}|10/14/2026 3:04:09 PM|10/18/2026 2:48:04 PM|INEI|${amount}|+|VENDOR|${occurrence}`;
+  for (const [document, amount] of [["I0547509", 25], ["I0547888", 45]]) {
+    assert.equal(canonicalBannerSourceKey(key(document, `${amount}.0`)), key(document, amount));
+    assert.equal(canonicalBannerSourceKey(key(document, `${amount}.00`)), key(document, amount));
+    assert.notEqual(canonicalBannerSourceKey(key(document, `${amount}.00`, 2)), key(document, amount));
+    assert.notEqual(canonicalBannerSourceKey(key(document, `${amount}.00`, 1, "B1")), key(document, amount));
+  }
+  assert.notEqual(canonicalBannerSourceKey(key("I0547509", "25.01")), key("I0547509", 25));
+  const actions = await read("app/procurement/actions/invoices.ts");
+  assert.equal([...actions.matchAll(/await existingBannerSourceKeys\(supabase, rows\)/g)].length, 2);
+  assert.match(await read("app/procurement/banner-account-reconciliation.tsx"), /canonicalBannerSourceKey\(item.sourceLineKey\)/);
+});
+
 test("Costumes preflight catches legacy credits and distinguishes two identical adjustment amounts", async () => {
   const { outputText } = ts.transpileModule(await read("lib/banner-import-preflight.ts"), {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }

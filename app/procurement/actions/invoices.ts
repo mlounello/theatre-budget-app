@@ -5,7 +5,7 @@ import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { bannerRuleRelievesEncumbrance } from "@/lib/banner-rule-class";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import { parseArgosEncControlCsv, parseArgosPostingEvidence, parseArgosYtdControlCsv, parseBannerFinanceEncWorkbook } from "@/lib/banner-reconciliation-files";
-import { findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting } from "@/lib/banner-import-preflight";
+import { canonicalBannerSourceKey, findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting } from "@/lib/banner-import-preflight";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { parseDateInput, ensurePurchasePmOrAdminAccess, syncInstitutionalBudget, ensureOrganizationPmOrAdminAccess } from "@/app/procurement/actions/_shared";
 
@@ -95,6 +95,35 @@ type ImportedInvoiceTransaction = {
   bannerEncEvidence?: boolean;
 };
 
+async function existingBannerSourceKeys(
+  supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>,
+  rows: ImportedInvoiceTransaction[]
+) {
+  const found = new Set<string>();
+  const documents = [...new Set(rows.map((row) => row.documentNumber))];
+  const wanted = new Set(rows.map((row) => row.sourceLineKey));
+  for (let index = 0; index < documents.length; index += 25) {
+    // Look up by document rather than raw key so legacy numeric formatting is visible.
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from("purchase_invoice_transactions")
+        .select("source_line_key")
+        .in("document_number", documents.slice(index, index + 25))
+        .not("source_line_key", "is", null)
+        .order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      for (const row of data ?? []) {
+        if (!row.source_line_key) continue;
+        const key = canonicalBannerSourceKey(row.source_line_key);
+        if (wanted.has(key)) found.add(key);
+      }
+      if ((data?.length ?? 0) < pageSize) break;
+    }
+  }
+  return found;
+}
+
 export async function importPurchaseInvoiceTransactionsAction(
   prevState: ActionState = emptyState,
   formData: FormData
@@ -135,7 +164,7 @@ export async function importPurchaseInvoiceTransactionsAction(
     for (const rawRow of rawRows) {
       if (!rawRow || typeof rawRow !== "object") return err("One of the selected CSV lines is invalid.");
       const candidate = rawRow as Record<string, unknown>;
-      const sourceLineKey = String(candidate.sourceLineKey ?? "").trim().slice(0, 1500);
+      const sourceLineKey = canonicalBannerSourceKey(String(candidate.sourceLineKey ?? "").trim().slice(0, 1500));
       const purchaseAllocationId = String(candidate.purchaseAllocationId ?? "").trim();
       const documentNumber = String(candidate.documentNumber ?? "").trim().toUpperCase();
       const transactionDate = parseDateInput(String(candidate.transactionDate ?? ""));
@@ -167,18 +196,7 @@ export async function importPurchaseInvoiceTransactionsAction(
     if (allocationsError) return err(allocationsError.message);
     if ((allocations ?? []).length !== allocationIds.length) return err("One or more selected allocations do not belong to this PO.");
 
-    const existingKeys = new Set<string>();
-    for (let index = 0; index < rows.length; index += 25) {
-      const keys = rows.slice(index, index + 25).map((row) => row.sourceLineKey);
-      const { data: existing, error: existingError } = await supabase
-        .from("purchase_invoice_transactions")
-        .select("source_line_key")
-        .in("source_line_key", keys);
-      if (existingError) return err(existingError.message);
-      for (const entry of existing ?? []) {
-        if (entry.source_line_key) existingKeys.add(entry.source_line_key as string);
-      }
-    }
+    const existingKeys = await existingBannerSourceKeys(supabase, rows);
 
     const newRows = rows.filter((row) => !existingKeys.has(row.sourceLineKey));
     let importedCount = 0;
@@ -266,7 +284,7 @@ export async function importBannerAccountReconciliationAction(
       const candidate = rawRow as Record<string, unknown>;
       const purchaseId = String(candidate.purchaseId ?? "").trim();
       const purchaseAllocationId = String(candidate.purchaseAllocationId ?? "").trim();
-      const sourceLineKey = String(candidate.sourceLineKey ?? "").trim().slice(0, 1500);
+      const sourceLineKey = canonicalBannerSourceKey(String(candidate.sourceLineKey ?? "").trim().slice(0, 1500));
       const documentNumber = String(candidate.documentNumber ?? "").trim().toUpperCase();
       const transactionDate = parseDateInput(String(candidate.transactionDate ?? ""));
       const description = String(candidate.description ?? "").trim();
@@ -350,16 +368,7 @@ export async function importBannerAccountReconciliationAction(
       return err("One or more selected allocations do not belong to the chosen PO.");
     }
 
-    const existingKeys = new Set<string>();
-    for (let index = 0; index < rows.length; index += 25) {
-      const keys = rows.slice(index, index + 25).map((row) => row.sourceLineKey);
-      const { data: existing, error: existingError } = await supabase
-        .from("purchase_invoice_transactions")
-        .select("source_line_key")
-        .in("source_line_key", keys);
-      if (existingError) return err(existingError.message);
-      for (const entry of existing ?? []) if (entry.source_line_key) existingKeys.add(entry.source_line_key as string);
-    }
+    const existingKeys = await existingBannerSourceKeys(supabase, rows);
 
     const pending = rows.filter((entry) => !existingKeys.has(entry.sourceLineKey));
     const documents = [...new Set(pending.map((entry) => entry.documentNumber))];

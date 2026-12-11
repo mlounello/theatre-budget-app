@@ -17,7 +17,7 @@ import {
 } from "@/lib/banner-reconciliation-files";
 import { formatCurrency } from "@/lib/format";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
-import { findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting, projectBannerEncumbrance } from "@/lib/banner-import-preflight";
+import { canonicalBannerSourceKey, findLegacyBannerPostings, hasBannerEncAdjustmentEvidence, isLegacyBannerPosting, projectBannerEncumbrance } from "@/lib/banner-import-preflight";
 import { bannerOrgDraft, type BannerOrgDraft, type BannerReviewChoices } from "@/lib/banner-review-drafts";
 import { buildUnimarketMatcher, parseUnimarketOrderLines } from "@/lib/unimarket-po-suggestions";
 import type { BannerImportDuplicate, BannerPoMatchCandidate, BannerReconciliationPeriod } from "@/lib/db";
@@ -98,7 +98,9 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     }
     return finalizeBannerReconciliationAction(previous, form);
   }, initialState);
-  const duplicateByKey = useMemo(() => new Map(duplicates.map((item) => [item.sourceLineKey, item])), [duplicates]);
+  const duplicateByKey = useMemo(() => new Map(duplicates.flatMap((item) =>
+    item.sourceLineKey ? [[canonicalBannerSourceKey(item.sourceLineKey), item] as const] : []
+  )), [duplicates]);
 
   const reviewedRows = useMemo(() => rows.map((row) => {
     const duplicate = duplicateByKey.get(row.sourceLineKey) ?? null;
@@ -214,7 +216,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
   function makeReviewRows(text: string, saved?: Record<string, string>): ReviewRow[] {
     const control = parseArgosYtdControlCsv(text);
     const options = candidates.filter((candidate) => candidate.accountCode === control.accountCode && candidate.organizationCode === control.organizationCode);
-    const keys = new Set(duplicates.map((duplicate) => duplicate.sourceLineKey));
+    const keys = new Set(duplicates.flatMap((duplicate) => duplicate.sourceLineKey ? [canonicalBannerSourceKey(duplicate.sourceLineKey)] : []));
     const mappedByDocument = new Map<string, Set<string>>();
     for (const duplicate of duplicates) {
       const document = duplicate.documentNumber.toUpperCase();
