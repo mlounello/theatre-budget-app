@@ -73,7 +73,7 @@ function normalizeKeyPart(value: string): string {
   return value.trim().replaceAll("|", "/").replace(/\s+/g, " ").toUpperCase();
 }
 
-export function rowsFromBannerCsv(text: string, allocations: AllocationChoice[] = []): CsvInvoiceRow[] {
+export function rowsFromBannerCsv(text: string, allocations: AllocationChoice[] = [], allowEmpty = false): CsvInvoiceRow[] {
   const parsed = parseCsv(text);
   if (parsed.length < 2) throw new Error("The CSV does not contain any transaction lines.");
   const headers = parsed[0].map((header) => header.trim().toUpperCase().replace(/^\uFEFF/, ""));
@@ -120,7 +120,7 @@ export function rowsFromBannerCsv(text: string, allocations: AllocationChoice[] 
       purchaseAllocationId
     });
   }
-  if (rows.length === 0) throw new Error("No non-zero Banner transaction lines were found in this CSV.");
+  if (rows.length === 0 && !allowEmpty) throw new Error("No non-zero Banner transaction lines were found in this CSV.");
   return rows;
 }
 

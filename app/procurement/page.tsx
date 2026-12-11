@@ -124,6 +124,7 @@ export default async function ProcurementPage({
         {canManageProcurement ? (
           <BannerAccountReconciliation
             fiscalYearId={selectedFiscalYearId}
+            draftUserId={access.userId}
             candidates={bannerReconciliation.candidates}
             duplicates={bannerReconciliation.duplicates}
             periods={bannerReconciliation.periods}

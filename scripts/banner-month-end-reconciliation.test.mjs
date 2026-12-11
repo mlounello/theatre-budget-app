@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
 import ts from "typescript";
 import { readDirSources } from "./_db-source.mjs";
@@ -59,4 +60,36 @@ test("Argos journal rows with EX references are card activity, not PO lines", as
   assert.match(drawer, /Card expenses — no PO needed/);
   const actions = await read("app/procurement/actions/invoices.ts");
   assert.match(actions, /if \(expenseReference\) return err/);
+});
+
+test("organization exports split into independent controls without losing quoted descriptions or credits", async () => {
+  const source = await read("lib/banner-reconciliation-files.ts");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  });
+  const exports = {};
+  new Function("require", "exports", outputText)(createRequire(import.meta.url), exports);
+  const { splitArgosCsvByAccount, parseArgosYtdControlCsv, parseArgosEncControlCsv } = exports;
+  const ytd = [
+    "FISCAL_YEAR,ORGN_CODE,ACCT_CODE,DOC_CODE,TRANS_AMT,DR_CR_IND,TRANS_DATE,TRANS_DESC",
+    '27,2AC230,11305,X000802,148.10,+,10/8/2026,"EX006957, card journal"',
+    '27,2AC230,11308,I0548663,20,+,10/8/2026,"Vendor ""A"""',
+    "27,2AC230,11305,I0548250,23.99,-,11/3/2026,Credit"
+  ].join("\n");
+  const enc = "ACCOUNT_CODE,TRANS_AMT\n11305,130.92\n11308,0\n11305,-12.99";
+  const ytdParts = splitArgosCsvByAccount(ytd, "ytd");
+  const encParts = splitArgosCsvByAccount(enc, "enc");
+  assert.deepEqual([...ytdParts.keys()], ["11305", "11308"]);
+  assert.match(ytdParts.get("11305"), /"EX006957, card journal"/);
+  assert.match(ytdParts.get("11308"), /"Vendor ""A"""/);
+  assert.deepEqual(parseArgosYtdControlCsv(ytdParts.get("11305")), {
+    fiscalYear: "27", organizationCode: "2AC230", accountCode: "11305", total: 124.11, rowCount: 2
+  });
+  assert.equal(parseArgosYtdControlCsv(ytdParts.get("11308")).total, 20);
+  assert.equal(parseArgosEncControlCsv(encParts.get("11305")).total, 117.93);
+  assert.equal(parseArgosEncControlCsv(encParts.get("11308")).total, 0);
+  assert.throws(() => parseArgosYtdControlCsv(ytd), /multiple accounts/);
+  assert.throws(() => parseArgosEncControlCsv(enc), /one account/);
+  assert.throws(() => splitArgosCsvByAccount(ytd + "\n27,SJ5000,11305,I123,5,+,11/3/2026,Other org", "ytd"), /one organization/);
+  assert.throws(() => splitArgosCsvByAccount(enc + "\n,117.93", "enc"), /account code/);
 });

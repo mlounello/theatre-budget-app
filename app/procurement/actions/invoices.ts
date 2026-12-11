@@ -224,6 +224,15 @@ type ReconciledBannerTransaction = ImportedInvoiceTransaction & {
   purchaseId: string;
 };
 
+async function matchesBannerFiscalYear(supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, id: string, bannerYear: string) {
+  const { data, error } = await supabase.from("fiscal_years").select("name, end_date").eq("id", id).maybeSingle();
+  if (error || !data) return false;
+  const normalize = (value: string) => value.trim().toUpperCase().replace(/^FY\s*/, "");
+  const endYear = data.end_date?.slice(0, 4) ?? "";
+  const allowed = [normalize(data.name ?? ""), endYear, endYear.slice(-2)].filter(Boolean);
+  return allowed.includes(normalize(bannerYear));
+}
+
 export async function importBannerAccountReconciliationAction(
   prevState: ActionState = emptyState,
   formData: FormData
@@ -235,6 +244,8 @@ export async function importBannerAccountReconciliationAction(
       data: { user }
     } = await supabase.auth.getUser();
     if (!user) return err("You must be signed in.");
+    const fiscalYearId = String(formData.get("fiscalYearId") ?? "").trim();
+    if (!fiscalYearId) return err("Choose a fiscal year.");
     const rowsJson = String(formData.get("rowsJson") ?? "").trim();
     if (!rowsJson) return err("Choose at least one Banner line to keep.");
 
@@ -278,11 +289,22 @@ export async function importBannerAccountReconciliationAction(
       });
     }
 
+    const scopes = new Map(rows.map((row) => {
+      const [prefix, year, org, , account] = row.sourceLineKey.split("|");
+      return [JSON.stringify([prefix, year, org, account]), { prefix, year, org, account }] as const;
+    }));
+    const scope = scopes.values().next().value;
+    if (scopes.size !== 1 || !scope?.org || !scope.account || scope.prefix !== "banner" ||
+        !await matchesBannerFiscalYear(supabase, fiscalYearId, scope.year ?? "")) {
+      return err("Import one organization and account at a time, for the selected fiscal year.");
+    }
+
     const purchaseIds = [...new Set(rows.map((row) => row.purchaseId))];
     for (const purchaseId of purchaseIds) await ensurePurchasePmOrAdminAccess(supabase, user.id, purchaseId);
     const { data: purchases, error: purchasesError } = await supabase
       .from("purchases")
       .select("id, request_type, procurement_status, project_id")
+      .eq("fiscal_year_id", fiscalYearId)
       .in("id", purchaseIds);
     if (purchasesError) return err(purchasesError.message);
     if ((purchases ?? []).length !== purchaseIds.length) return err("One or more selected POs are unavailable.");
@@ -294,9 +316,13 @@ export async function importBannerAccountReconciliationAction(
     const allocationIds = [...new Set(rows.map((row) => row.purchaseAllocationId))];
     const { data: allocations, error: allocationsError } = await supabase
       .from("purchase_allocations")
-      .select("id, purchase_id")
+      .select("id, purchase_id, account_codes(code), organizations(org_code)")
       .in("id", allocationIds);
     if (allocationsError) return err(allocationsError.message);
+    if ((allocations ?? []).some((allocation) => allocation.account_codes?.code?.toUpperCase() !== scope.account ||
+        allocation.organizations?.org_code?.toUpperCase() !== scope.org)) {
+      return err("One or more selected PO allocations belong to a different Banner organization or account.");
+    }
     const allocationPurchase = new Map((allocations ?? []).map((allocation) => [allocation.id as string, allocation.purchase_id as string]));
     if (allocationPurchase.size !== allocationIds.length || rows.some((row) => allocationPurchase.get(row.purchaseAllocationId) !== row.purchaseId)) {
       return err("One or more selected allocations do not belong to the chosen PO.");
@@ -384,7 +410,10 @@ export async function finalizeBannerReconciliationAction(
       parseBannerFinanceEncWorkbook(await encDetailFile.arrayBuffer())
     ]);
     if (!ytd.organizationCode || !ytd.accountCode) return err("The Argos YTD file is missing its organization or account code.");
+    if (!await matchesBannerFiscalYear(supabase, fiscalYearId, ytd.fiscalYear)) return err("The reports are for a different fiscal year than the one selected.");
     if (encControl.accountCode !== ytd.accountCode) return err("The Argos ENC control is for a different account than the Argos YTD file.");
+    if ((encControl.organizationCode && encControl.organizationCode !== ytd.organizationCode) ||
+        (encControl.fiscalYear && encControl.fiscalYear !== ytd.fiscalYear)) return err("The Argos ENC control is for a different organization or fiscal year.");
     if (encDetail.fiscalYear !== ytd.fiscalYear) return err("The Banner Finance ENC workbook is for a different fiscal year than the Argos YTD file.");
     if (encDetail.organizationCode !== ytd.organizationCode || encDetail.accountCode !== ytd.accountCode) {
       return err("The Banner Finance ENC workbook is for a different organization or account.");

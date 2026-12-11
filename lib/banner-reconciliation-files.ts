@@ -10,6 +10,8 @@ export type ArgosYtdControl = {
 
 export type ArgosEncControl = {
   accountCode: string;
+  organizationCode: string;
+  fiscalYear: string;
   total: number;
 };
 
@@ -92,6 +94,40 @@ function csvRecords(text: string): Array<Record<string, string>> {
   return rows.slice(1).map((cells) => Object.fromEntries(headers.map((header, index) => [header, cells[index]?.trim() ?? ""])));
 }
 
+/** Keep original column values and row order so per-account duplicate keys don't change. */
+export function splitArgosCsvByAccount(text: string, kind: "ytd" | "enc"): Map<string, string> {
+  const [header, ...rows] = parseCsv(text);
+  const columns = (header ?? []).map((cell) => cell.trim().replace(/^\uFEFF/, "").toUpperCase());
+  const accountColumn = columns.indexOf(kind === "ytd" ? "ACCT_CODE" : "ACCOUNT_CODE");
+  const amountColumn = columns.indexOf("TRANS_AMT");
+  const documentColumn = columns.indexOf("DOC_CODE");
+  if (!header || accountColumn < 0 || amountColumn < 0 || (kind === "ytd" && documentColumn < 0)) {
+    throw new Error(`This is not an Argos ${kind.toUpperCase()} export with account codes and amounts.`);
+  }
+  const organizationColumn = columns.indexOf("ORGN_CODE") >= 0 ? columns.indexOf("ORGN_CODE") : columns.indexOf("ORGANIZATION_CODE");
+  const yearColumn = columns.indexOf("FISCAL_YEAR");
+  const groups = new Map<string, string[][]>();
+  const organizations = new Set<string>();
+  const years = new Set<string>();
+  for (const row of rows) {
+    if (money(row[amountColumn]) === null || (kind === "ytd" && !row[documentColumn]?.trim())) continue;
+    const code = row[accountColumn]?.trim().toUpperCase();
+    if (!/^[A-Z0-9]+$/.test(code ?? "")) throw new Error("A transaction row is missing a valid account code. Export account-level detail, without totals-only rows.");
+    const org = row[organizationColumn]?.trim().toUpperCase();
+    const year = row[yearColumn]?.trim();
+    if (kind === "ytd" && (!org || !year)) throw new Error("Every YTD transaction needs an organization and fiscal year.");
+    if (org) organizations.add(org);
+    if (year) years.add(year);
+    const group = groups.get(code) ?? [];
+    group.push(row);
+    groups.set(code, group);
+  }
+  if (!groups.size) throw new Error("No account detail was found in this Argos export.");
+  if (organizations.size > 1 || years.size > 1) throw new Error("Use one organization and fiscal year per Argos export.");
+  const quote = (cell: string) => '"' + cell.replaceAll('"', '""') + '"';
+  return new Map([...groups].map(([code, group]) => [code, [header, ...group].map((row) => row.map(quote).join(",")).join("\n")]));
+}
+
 export function parseArgosYtdControlCsv(text: string): ArgosYtdControl {
   const records = csvRecords(text);
   if (records.length === 0 || !("DOC_CODE" in records[0]) || !("TRANS_AMT" in records[0])) {
@@ -106,7 +142,11 @@ export function parseArgosYtdControlCsv(text: string): ArgosYtdControl {
     rowCount += 1;
   }
   if (rowCount === 0) throw new Error("The Argos YTD file does not contain transaction rows.");
-  const first = records[0];
+  const valid = records.filter((record) => record.DOC_CODE && money(record.TRANS_AMT) !== null);
+  const first = valid[0];
+  if (valid.some((record) => ["FISCAL_YEAR", "ORGN_CODE", "ACCT_CODE"].some((key) => record[key]?.toUpperCase() !== first[key]?.toUpperCase()))) {
+    throw new Error("This YTD export includes multiple accounts or scopes. Use Upload by Organization.");
+  }
   return {
     fiscalYear: first.FISCAL_YEAR ?? "",
     organizationCode: (first.ORGN_CODE ?? "").toUpperCase(),
@@ -121,13 +161,19 @@ export function parseArgosEncControlCsv(text: string): ArgosEncControl {
   if (records.length === 0 || !("ACCOUNT_CODE" in records[0]) || !("TRANS_AMT" in records[0])) {
     throw new Error("This is not an Evisions Argos ENC control CSV.");
   }
+  const valid = records.filter((record) => money(record.TRANS_AMT) !== null);
+  if (!valid.length || !valid[0].ACCOUNT_CODE || valid.some((record) => record.ACCOUNT_CODE.toUpperCase() !== valid[0].ACCOUNT_CODE.toUpperCase())) {
+    throw new Error("Use one account per ENC control, or choose Upload by Organization.");
+  }
   let total = 0;
-  for (const record of records) {
+  for (const record of valid) {
     const amount = money(record.TRANS_AMT);
     if (amount !== null) total += amount;
   }
   return {
-    accountCode: (records[0].ACCOUNT_CODE ?? "").toUpperCase(),
+    accountCode: valid[0].ACCOUNT_CODE.toUpperCase(),
+    organizationCode: (valid[0].ORGN_CODE || valid[0].ORGANIZATION_CODE || "").toUpperCase(),
+    fiscalYear: valid[0].FISCAL_YEAR ?? "",
     total: Math.round(total * 100) / 100
   };
 }

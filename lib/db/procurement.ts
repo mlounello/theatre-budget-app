@@ -69,6 +69,7 @@ export type BannerPoMatchCandidate = {
   poNumber: string;
   requisitionNumber: string | null;
   accountCode: string;
+  organizationCode: string;
   allocationAmount: number;
   postedAmount: number;
   encumberedAmount: number;
@@ -610,7 +611,7 @@ export async function getBannerAccountReconciliationData(fiscalYearId: string): 
     supabase
       .from("purchases")
       .select(
-        "id, title, po_number, requisition_number, procurement_status, purchase_allocations(id, account_code_id, amount, account_codes(code), projects(name, season), production_categories(name))"
+        "id, title, po_number, requisition_number, procurement_status, purchase_allocations(id, account_code_id, amount, account_codes(code), organizations(org_code), projects(name, season), production_categories(name))"
       )
       .eq("fiscal_year_id", fiscalYearId)
       .eq("request_type", "requisition")
@@ -656,11 +657,13 @@ export async function getBannerAccountReconciliationData(fiscalYearId: string): 
       account_code_id?: string | null;
       amount?: string | number | null;
       account_codes?: { code?: string } | Array<{ code?: string }> | null;
+      organizations?: { org_code?: string } | Array<{ org_code?: string }> | null;
       projects?: { name?: string; season?: string | null } | Array<{ name?: string; season?: string | null }> | null;
       production_categories?: { name?: string } | Array<{ name?: string }> | null;
     }>;
     for (const allocation of allocations) {
       const account = Array.isArray(allocation.account_codes) ? allocation.account_codes[0] : allocation.account_codes;
+      const organization = Array.isArray(allocation.organizations) ? allocation.organizations[0] : allocation.organizations;
       const project = Array.isArray(allocation.projects) ? allocation.projects[0] : allocation.projects;
       const category = Array.isArray(allocation.production_categories) ? allocation.production_categories[0] : allocation.production_categories;
       const accountCode = account?.code ?? "";
@@ -675,6 +678,7 @@ export async function getBannerAccountReconciliationData(fiscalYearId: string): 
         poNumber: purchase.po_number as string,
         requisitionNumber: (purchase.requisition_number as string | null) ?? null,
         accountCode,
+        organizationCode: (organization?.org_code ?? "").toUpperCase(),
         allocationAmount: asNumber(allocation.amount ?? null),
         postedAmount: financial.postedAmount,
         encumberedAmount: financial.encumberedAmount,
