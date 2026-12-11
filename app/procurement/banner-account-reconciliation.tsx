@@ -18,6 +18,7 @@ import {
 import { formatCurrency } from "@/lib/format";
 import { getBannerExpenseReference } from "@/lib/banner-expense-reference";
 import { bannerOrgDraft, type BannerOrgDraft, type BannerReviewChoices } from "@/lib/banner-review-drafts";
+import { buildUnimarketMatcher, parseUnimarketOrderLines } from "@/lib/unimarket-po-suggestions";
 import type { BannerImportDuplicate, BannerPoMatchCandidate, BannerReconciliationPeriod } from "@/lib/db";
 
 type ReviewRow = CsvInvoiceRow & { disposition: "keep" | "skip"; purchaseId: string };
@@ -53,10 +54,11 @@ export function BannerAccountReconciliation(props: SharedProps & { draftUserId: 
   </>;
 }
 
-function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, choices, onChoices }: SharedProps & {
+function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, choices, onChoices, unimarketLines }: SharedProps & {
   files?: AccountFiles;
   choices?: BannerReviewChoices;
   onChoices?: (kind: "ytd" | "enc", values: Record<string, string>) => void;
+  unimarketLines?: ReturnType<typeof parseUnimarketOrderLines>;
 }) {
   const router = useRouter();
   const [rows, setRows] = useState<ReviewRow[]>(() => files ? makeReviewRows(files.ytdText, choices?.ytd) : []);
@@ -97,6 +99,9 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
     }
     return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [reviewedRows]);
+  const unimarketMatcher = useMemo(() => ytdControl && unimarketLines
+    ? buildUnimarketMatcher(unimarketLines, candidates, ytdControl)
+    : null, [ytdControl, candidates, unimarketLines]);
   const duplicateCount = reviewedRows.filter((entry) => entry.duplicate).length;
   const expenseCount = reviewedRows.filter((entry) => entry.expenseLine && !entry.duplicate).length;
   const readyCount = reviewedRows.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep" && entry.row.purchaseId && entry.row.purchaseAllocationId).length;
@@ -260,13 +265,55 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
       </form>
       {rows.length > 0 ? <article className="panel bannerYtdReview bannerStepYtd">
         <div className="invoiceTransactionEntryHeader"><div><h3>2. Match YTD documents to POs</h3><p className="helperText">Choose a PO once for the entire document. Expand a document only when individual lines truly need different allocations.</p></div><span>{readyCount} ready · {needsReviewCount} need PO · {duplicateCount} duplicates · {expenseCount} expenses</span></div>
+        {unimarketMatcher ? <p className="helperText">{unimarketMatcher.lineCount
+          ? `Unimarket: ${unimarketMatcher.lineCount} order lines for this account. Suggestions don’t assign or import anything until you act.`
+          : "No Unimarket order lines match this fiscal year, organization, and account."}</p> : null}
         <div className="bannerDocumentGroups">{documentGroups.map(([documentNumber, entries]) => {
           const active = entries.filter((entry) => !entry.duplicate && !entry.expenseLine && entry.row.disposition === "keep");
           const options = entries[0]?.options ?? [];
           const assignments = new Set(active.map((entry) => entry.row.purchaseAllocationId).filter(Boolean));
-          const selected = assignments.size === 1 ? [...assignments][0] : "";
+          const selected = assignments.size === 1 && active.every((entry) => entry.row.purchaseAllocationId) ? [...assignments][0] : "";
           const total = entries.reduce((sum, entry) => sum + entry.row.amount, 0);
-          return <details className="bannerDocumentGroup" key={documentNumber}><summary><span><strong>{documentNumber}</strong><small>{entries.length} line{entries.length === 1 ? "" : "s"} · Account {entries[0]?.row.accountCode || "—"}</small></span><strong className={total < 0 ? "creditAmount" : ""}>{formatCurrency(total)}</strong>{active.length === 0 ? <span className="statusChip status-statement_paid">Already handled</span> : <label onClick={(event) => event.stopPropagation()}>Assign entire document<select value={selected} onChange={(event) => assignDocument(documentNumber, event.target.value)}><option value="">Select PO</option>{options.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}</select></label>}</summary><div className="bannerDocumentLines">{entries.map(({ row, duplicate, expenseLine, options: lineOptions }) => <div className="bannerDocumentLine" key={row.sourceLineKey}><span>{row.transactionDate}<small>{row.description || "Banner transaction"} · {row.ruleClassCode || "No rule class"}</small></span><strong className={row.amount < 0 ? "creditAmount" : ""}>{formatCurrency(row.amount)}</strong>{duplicate ? <span>Duplicate · {duplicate.poNumber ?? "PO"}</span> : expenseLine ? <span>Credit Cards workflow</span> : <select aria-label={`PO for ${row.documentNumber} ${row.description}`} value={row.purchaseAllocationId} onChange={(event) => chooseCandidate(row.sourceLineKey, event.target.value)}><option value="">Select PO</option>{lineOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}</select>}</div>)}</div></details>;
+          const documentRows = entries.map((entry) => entry.row);
+          const suggestion = active.length === entries.length && !selected ? unimarketMatcher?.document(documentRows) : null;
+          const documentSuggestion = suggestion && [...assignments].every((id) => id === suggestion.allocationId) ? suggestion : null;
+          return <details className="bannerDocumentGroup" key={documentNumber}>
+            <summary>
+              <span><strong>{documentNumber}</strong><small>{entries.length} line{entries.length === 1 ? "" : "s"} · Account {entries[0]?.row.accountCode || "—"}</small>
+                {documentSuggestion ? <small>Suggested: {documentSuggestion.po} · {documentSuggestion.evidence}</small> : null}
+              </span>
+              <strong className={total < 0 ? "creditAmount" : ""}>{formatCurrency(total)}</strong>
+              {active.length === 0 ? <span className="statusChip status-statement_paid">Already handled</span> : <div>
+                <label onClick={(event) => event.stopPropagation()}>Assign entire document
+                  <select value={selected} onChange={(event) => assignDocument(documentNumber, event.target.value)}>
+                    <option value="">Select PO</option>
+                    {options.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}
+                  </select>
+                </label>
+                {documentSuggestion ? <button type="button" className="tinyButton" aria-label={`Use ${documentSuggestion.po} for ${documentNumber}`} onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  assignDocument(documentNumber, documentSuggestion.allocationId);
+                }}>Use suggested PO</button> : null}
+              </div>}
+            </summary>
+            <div className="bannerDocumentLines">{entries.map(({ row, duplicate, options: lineOptions }) => {
+              const lineSuggestion = !duplicate && !row.purchaseAllocationId ? unimarketMatcher?.line(row, documentRows) : null;
+              return <div className="bannerDocumentLine" key={row.sourceLineKey}>
+                <span>{row.transactionDate}<small>{row.description || "Banner transaction"} · {row.ruleClassCode || "No rule class"}</small>
+                  {lineSuggestion ? <small>Suggested: {lineSuggestion.po} · {lineSuggestion.evidence}</small> : null}
+                </span>
+                <strong className={row.amount < 0 ? "creditAmount" : ""}>{formatCurrency(row.amount)}</strong>
+                {duplicate ? <span>Duplicate · {duplicate.poNumber ?? "PO"}</span> : <div>
+                  <select aria-label={`PO for ${row.documentNumber} ${row.description}`} value={row.purchaseAllocationId} onChange={(event) => chooseCandidate(row.sourceLineKey, event.target.value)}>
+                    <option value="">Select PO</option>
+                    {lineOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}
+                  </select>
+                  {lineSuggestion ? <button type="button" className="tinyButton" onClick={() => chooseCandidate(row.sourceLineKey, lineSuggestion.allocationId)}>Use {lineSuggestion.po}</button> : null}
+                </div>}
+              </div>;
+            })}</div>
+          </details>;
         })}</div>
         {reviewedRows.some((entry) => entry.expenseLine) ? (
           <details className="bannerDocumentGroup">
@@ -309,10 +356,40 @@ function OrganizationReview(props: SharedProps & { draftUserId: string }) {
     return () => { current = false; };
   }, [storageKey]);
   useEffect(() => {
-    if (loaded) bannerOrgDraft(storageKey, draft.ytd || draft.enc || Object.keys(draft.workbooks).length ? draft : null)
+    if (loaded) bannerOrgDraft(storageKey, draft.ytd || draft.enc || draft.unimarket || Object.keys(draft.workbooks).length ? draft : null)
       .catch(() => setStorageError(true));
   }, [loaded, storageKey, draft]);
-  const { ytd, enc, workbooks } = draft;
+  const { ytd, enc, workbooks, unimarket } = draft;
+  const [unimarketError, setUnimarketError] = useState("");
+  const [unimarketSource, setUnimarketSource] = useState<{
+    file: File; lines: ReturnType<typeof parseUnimarketOrderLines>;
+  } | null>(null);
+  useEffect(() => {
+    if (!unimarket) return;
+    let current = true;
+    unimarket.text().then(parseUnimarketOrderLines).then((lines) => {
+      if (current) setUnimarketSource({ file: unimarket, lines });
+    }).catch(() => {
+      if (current) setUnimarketError("The saved Unimarket export could not be read. Choose a new file.");
+    });
+    return () => { current = false; };
+  }, [unimarket]);
+
+  async function uploadUnimarket(file: File | undefined) {
+    if (!file) return;
+    setUnimarketError("");
+    setBusy(true);
+    try {
+      if (file.size > 8_000_000) throw new Error("The Unimarket CSV must be 8 MB or smaller.");
+      const lines = parseUnimarketOrderLines(await file.text());
+      setUnimarketSource({ file, lines });
+      setDraft((old) => ({ ...old, unimarket: file }));
+    } catch (error) {
+      setUnimarketError(error instanceof Error ? error.message : "Could not read the Unimarket export.");
+    } finally {
+      setBusy(false);
+    }
+  }
   useEffect(() => {
     let current = true;
     const parse = async () => {
@@ -406,13 +483,20 @@ function OrganizationReview(props: SharedProps & { draftUserId: string }) {
         <label className="invoiceCsvUpload">Organization Argos YTD CSV<input type="file" accept=".csv,text/csv" disabled={!loaded || busy} onChange={(event) => { void uploadArgos(event.target.files?.[0], "ytd"); event.target.value = ""; }} /><small>{ytd?.name ?? "Not loaded"}</small></label>
         <label className="invoiceCsvUpload">Organization Argos ENC CSV<input type="file" accept=".csv,text/csv" disabled={!loaded || busy} onChange={(event) => { void uploadArgos(event.target.files?.[0], "enc"); event.target.value = ""; }} /><small>{enc?.name ?? "Not loaded"}</small></label>
         <label className="invoiceCsvUpload">Banner Finance ENC workbooks<input type="file" accept=".xls,.xlsx" multiple disabled={!loaded || busy} onChange={(event) => { void uploadDetail(Array.from(event.target.files ?? [])); event.target.value = ""; }} /><small>{Object.keys(workbooks).length} loaded</small></label>
+        <label className="invoiceCsvUpload">Unimarket Order Line CSV (optional)<input type="file" accept=".csv,text/csv" disabled={!loaded || busy} onChange={(event) => { void uploadUnimarket(event.target.files?.[0]); event.target.value = ""; }} /><small>{unimarket?.name ?? "Suggest PO matches across accounts. Does not import transactions."}</small></label>
       </div>
+      {unimarketError ? <p className="errorNote" role="alert">{unimarketError}</p> : null}
+      {unimarket ? <button className="tinyButton" type="button" disabled={busy} onClick={() => {
+        setDraft((old) => ({ ...old, unimarket: undefined }));
+        setUnimarketSource(null);
+        setUnimarketError("");
+      }}>Remove Unimarket reference</button> : null}
       {parseError || sourceError ? <p className="errorNote" role="alert">{parseError || sourceError}</p> : null}
       {storageError ? <p className="errorNote">This browser couldn’t save the draft. Keep this tab open to retain your work.</p> : null}
       {!sourcesReady && !sourceError ? <p role="status">Loading the reconciliation draft…</p> : null}
-      {codes.length || ytd || enc || Object.keys(workbooks).length ? (
+      {codes.length || ytd || enc || unimarket || Object.keys(workbooks).length ? (
         showReset ? <p>Clear the local files and matching choices? Imported transactions and reconciled periods won’t change.{" "}
-          <button type="button" onClick={() => { setDraft({ workbooks: {}, reviews: {} }); setShowReset(false); setParseError(""); }}>Clear draft</button>{" "}
+          <button type="button" onClick={() => { setDraft({ workbooks: {}, reviews: {} }); setShowReset(false); setParseError(""); setUnimarketError(""); setUnimarketSource(null); }}>Clear draft</button>{" "}
           <button type="button" onClick={() => setShowReset(false)}>Keep draft</button></p>
           : <button className="tinyButton" type="button" onClick={() => setShowReset(true)}>Clear local draft…</button>
       ) : null}
@@ -438,7 +522,8 @@ function OrganizationReview(props: SharedProps & { draftUserId: string }) {
         })}</tbody>
       </table></div>
     </article> : null}
-    {active && draft.ytd && draft.enc ? <AccountReview key={`${selected}:${revision}`} {...props} files={{
+    {active && draft.ytd && draft.enc ? <AccountReview key={`${selected}:${revision}`} {...props}
+      unimarketLines={unimarketSource?.file === unimarket ? unimarketSource?.lines : undefined} files={{
       ytdFile: new File([active.ytdText], draft.ytd.name, { type: "text/csv" }),
       encControlFile: new File([active.encText], draft.enc.name, { type: "text/csv" }),
       encDetailFile: draft.workbooks[selected],

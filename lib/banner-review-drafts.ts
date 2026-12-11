@@ -6,6 +6,7 @@ export type BannerReviewChoices = {
 export type BannerOrgDraft = {
   ytd?: File;
   enc?: File;
+  unimarket?: File;
   workbooks: Record<string, File>;
   reviews: Record<string, BannerReviewChoices>;
   selectedAccount?: string;

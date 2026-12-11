@@ -43,7 +43,7 @@ export type BannerFinanceEncReport = {
   documents: BannerFinanceEncDocument[];
 };
 
-function parseCsv(text: string): string[][] {
+export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let value = "";
