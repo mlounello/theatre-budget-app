@@ -100,7 +100,9 @@ export function buildUnimarketMatcher(orderLines: OrderLine[], candidates: Candi
         new Set(lines.map((line) => line.line)).size === lines.length &&
         amountsKey(lines.map((line) => line.cents)) === target);
       if (matches.length !== 1 || matches[0][1].some((line) => line.split)) return null;
-      return suggest(matches[0][0], `All ${rows.length} line amount${rows.length === 1 ? "" : "s"} match the order in this account.`);
+      return suggest(matches[0][0], rows.length === 1
+        ? "The single line amount matches the order in this account."
+        : `All ${rows.length} line amounts match the order in this account.`);
     },
     line(row: BannerLine, documentRows: BannerLine[]) {
       const refs = explicitPo([row]);

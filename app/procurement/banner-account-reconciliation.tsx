@@ -25,6 +25,11 @@ type ReviewRow = CsvInvoiceRow & { disposition: "keep" | "skip"; purchaseId: str
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
 const centsEqual = (left: number, right: number) => Math.abs(left - right) <= 0.01;
 
+function poOptionLabel(candidate: BannerPoMatchCandidate): string {
+  const detail = candidate.label.slice((candidate.poNumber + " · ").length);
+  return `${candidate.poNumber} · Allocation ${formatCurrency(candidate.allocationAmount)} · App YTD ${formatCurrency(candidate.postedAmount)} · App ENC ${formatCurrency(candidate.encumberedAmount)} · ${detail}`;
+}
+
 type SharedProps = {
   fiscalYearId: string;
   candidates: BannerPoMatchCandidate[];
@@ -258,7 +263,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
         </article>
         {encReport ? <article className="panel bannerStepEnc">
           <div className="invoiceTransactionEntryHeader"><div><h3>3. Verify encumbrance documents</h3><p className="helperText">PO documents map automatically by PO number. Invoice and credit documents reuse the PO chosen in the YTD import. Resolve only the remaining exceptions.</p></div><span className={unresolvedEncDocuments.length === 0 ? "statusChip status-paid" : "statusChip status-needs_attention"}>{unresolvedEncDocuments.length} Unresolved ENC documents</span></div>
-          <div className="bannerEncDocuments">{encReport.documents.filter((document) => Math.abs(document.amount) > 0.001).map((document) => <div className="bannerEncDocument" key={document.documentNumber}><span><strong>{document.documentNumber}</strong><small>{document.lineCount} line{document.lineCount === 1 ? "" : "s"} · {document.ruleClassCodes.join(", ") || "No rule class"}</small></span><strong className={document.amount < 0 ? "creditAmount" : ""}>{formatCurrency(document.amount)}</strong><select aria-label={`PO for ENC document ${document.documentNumber}`} value={encAssignments[document.documentNumber] ?? ""} onChange={(event) => setEncAssignments((current) => ({ ...current, [document.documentNumber]: event.target.value }))}><option value="">Select matching PO</option>{encOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}</select></div>)}</div>
+          <div className="bannerEncDocuments">{encReport.documents.filter((document) => Math.abs(document.amount) > 0.001).map((document) => <div className="bannerEncDocument" key={document.documentNumber}><span><strong>{document.documentNumber}</strong><small>{document.lineCount} line{document.lineCount === 1 ? "" : "s"} · {document.ruleClassCodes.join(", ") || "No rule class"}</small></span><strong className={document.amount < 0 ? "creditAmount" : ""}>{formatCurrency(document.amount)}</strong><select aria-label={`PO for ENC document ${document.documentNumber}`} value={encAssignments[document.documentNumber] ?? ""} onChange={(event) => setEncAssignments((current) => ({ ...current, [document.documentNumber]: event.target.value }))}><option value="">Select matching PO</option>{encOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{poOptionLabel(candidate)}</option>)}</select></div>)}</div>
           {expectedEncByAllocation.length > 0 ? <div className="bannerEncComparison"><strong>ENC by PO</strong>{expectedEncByAllocation.map(({ candidate, expected }) => <span key={candidate.purchaseAllocationId} className={centsEqual(candidate.encumberedAmount, expected) ? "isMatch" : "isMismatch"}>{candidate.poNumber}: Banner {formatCurrency(expected)} · App {formatCurrency(candidate.encumberedAmount)}</span>)}</div> : null}
         </article> : null}
         <article className="panel bannerFinalizePanel bannerStepFinalize"><h3>4. Save the reconciled period</h3><p className="helperText">The server rechecks the complete account, including card expenses, before it saves. A period cannot close with a YTD or ENC difference.</p>{finalState.message ? <p className={finalState.ok ? "successNote" : "errorNote"} role="status">{finalState.message}</p> : null}<button type="submit" className="buttonLink buttonPrimary" disabled={finalPending || !canFinalize}>{finalPending ? "Checking totals…" : "Save reconciled period"}</button>{!canFinalize ? <small>Load matching files, import the reviewed YTD lines, and resolve every non-zero ENC document first.</small> : null}</article>
@@ -287,7 +292,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
                 <label onClick={(event) => event.stopPropagation()}>Assign entire document
                   <select value={selected} onChange={(event) => assignDocument(documentNumber, event.target.value)}>
                     <option value="">Select PO</option>
-                    {options.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}
+                    {options.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{poOptionLabel(candidate)}</option>)}
                   </select>
                 </label>
                 {documentSuggestion ? <button type="button" className="tinyButton" aria-label={`Use ${documentSuggestion.po} for ${documentNumber}`} onClick={(event) => {
@@ -307,7 +312,7 @@ function AccountReview({ fiscalYearId, candidates, duplicates, periods, files, c
                 {duplicate ? <span>Duplicate · {duplicate.poNumber ?? "PO"}</span> : <div>
                   <select aria-label={`PO for ${row.documentNumber} ${row.description}`} value={row.purchaseAllocationId} onChange={(event) => chooseCandidate(row.sourceLineKey, event.target.value)}>
                     <option value="">Select PO</option>
-                    {lineOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{candidate.label}</option>)}
+                    {lineOptions.map((candidate) => <option key={candidate.purchaseAllocationId} value={candidate.purchaseAllocationId}>{poOptionLabel(candidate)}</option>)}
                   </select>
                   {lineSuggestion ? <button type="button" className="tinyButton" onClick={() => chooseCandidate(row.sourceLineKey, lineSuggestion.allocationId)}>Use {lineSuggestion.po}</button> : null}
                 </div>}
