@@ -32,7 +32,7 @@ export default async function VariancePage({
   let varianceQuery = supabase
     .from("variance_requests")
     .select(
-      "id, status, reason, total_transfer_amount, generated_file_url, created_at, target_budget_plan_month_id, fiscal_years(name), purchases(id, title, projects(name)), variance_request_lines(id)"
+      "id, status, reason, total_transfer_amount, generated_file_url, created_at, triggering_purchase_id, target_budget_plan_month_id, fiscal_years(name), purchases(id, title, projects(name)), variance_request_lines(id)"
     )
     .order("created_at", { ascending: false });
   if (fiscalYearId && fiscalYearId !== "all") varianceQuery = varianceQuery.eq("fiscal_year_id", fiscalYearId);
@@ -66,7 +66,7 @@ export default async function VariancePage({
   const { data: targetBucketData, error: targetBucketError } =
     targetBucketIds.length > 0
       ? await supabase
-          .from("v_institutional_monthly_budget_availability")
+          .from("v_monthly_variance_budget")
           .select("budget_plan_month_id, fiscal_year_id, organization_id, org_code, account_code, account_name, month_start, official_available_amount")
           .in("budget_plan_month_id", targetBucketIds)
       : { data: [], error: null };
@@ -168,6 +168,7 @@ export default async function VariancePage({
       fiscalYearId: (bucket?.fiscal_year_id as string | null | undefined) ?? null,
       organizationId: (bucket?.organization_id as string | null | undefined) ?? null,
       shortageAmount: moneyLabel(target.shortage_amount),
+      currentShortage: bucket ? Math.max(0, -moneyLabel(bucket.official_available_amount)) : null,
       label: bucket
         ? [bucket.org_code, bucket.account_code, bucket.account_name, bucket.month_start ? String(bucket.month_start).slice(0, 7) : null]
             .filter(Boolean)
@@ -177,13 +178,6 @@ export default async function VariancePage({
     if (!targetsByVarianceId.has(varianceRequestId)) targetsByVarianceId.set(varianceRequestId, []);
     targetsByVarianceId.get(varianceRequestId)!.push(targetLine);
   }
-
-  const { data: sourceData, error: sourceError } = await supabase.rpc("get_institutional_source_candidates", {
-    p_fiscal_year_id: fiscalYearId && fiscalYearId !== "all" ? fiscalYearId : null,
-    p_search: null,
-    p_allow_cross_org: true
-  });
-  if (sourceError) throw sourceError;
 
   const variances: VarianceRow[] = (varianceData ?? []).map((row) => {
     const fiscalYear = row.fiscal_years as { name?: string | null } | null;
@@ -199,6 +193,7 @@ export default async function VariancePage({
           fiscalYearId: (targetBucket.fiscal_year_id as string | null | undefined) ?? null,
           organizationId: (targetBucket.organization_id as string | null | undefined) ?? null,
           shortageAmount: Math.abs(Math.min(moneyLabel(targetBucket.official_available_amount), 0)),
+          currentShortage: Math.max(0, -moneyLabel(targetBucket.official_available_amount)),
           label: [targetBucket.org_code, targetBucket.account_code, targetBucket.account_name, targetBucket.month_start ? String(targetBucket.month_start).slice(0, 7) : null]
             .filter(Boolean)
             .join(" | ")
@@ -221,6 +216,7 @@ export default async function VariancePage({
       totalSourced,
       createdAt: (row.created_at as string | null) ?? "",
       purchaseTitle: (purchase?.title as string | null | undefined) ?? null,
+      legacyPurchaseDraft: Boolean(row.triggering_purchase_id),
       projectName: (purchase?.projects?.name as string | null | undefined) ?? null,
       fiscalYearName: (fiscalYear?.name as string | null | undefined) ?? null,
       targetFiscalYearId: (targetBucket?.fiscal_year_id as string | null | undefined) ?? null,
@@ -249,10 +245,22 @@ export default async function VariancePage({
     month_start?: string | null;
     official_available_amount?: string | number | null;
     projected_available_amount?: string | number | null;
-    crosses_target_org?: boolean | null;
+    open_enc_amount?: string | number | null;
   };
 
-  const sourceCandidates: SourceCandidate[] = ((sourceData ?? []) as SourceCandidateRow[]).map((row) => ({
+  let sourceQuery = supabase.from("v_monthly_variance_budget")
+    .select("budget_plan_month_id,fiscal_year_id,fiscal_year_name,organization_id,org_code,organization_name,account_code,account_name,month_start,official_available_amount,projected_available_amount,open_enc_amount")
+    .not("budget_plan_month_id", "is", null).eq("is_revenue", false)
+    .gt("official_available_amount", 0).gt("projected_available_amount", 0).order("budget_plan_month_id");
+  if (fiscalYearId && fiscalYearId !== "all") sourceQuery = sourceQuery.eq("fiscal_year_id", fiscalYearId);
+  const sourceData: SourceCandidateRow[] = [];
+  for (let from = 0; ; from += 500) {
+    const { data, error } = await sourceQuery.range(from, from + 499);
+    if (error) throw error;
+    sourceData.push(...(data ?? []));
+    if ((data?.length ?? 0) < 500) break;
+  }
+  const sourceCandidates: SourceCandidate[] = sourceData.map((row) => ({
     budgetPlanMonthId: row.budget_plan_month_id as string,
     fiscalYearId: (row.fiscal_year_id as string | null) ?? null,
     fiscalYearName: (row.fiscal_year_name as string | null) ?? null,
@@ -264,7 +272,7 @@ export default async function VariancePage({
     monthStart: (row.month_start as string | null) ?? null,
     available: moneyLabel(row.official_available_amount as string | number | null),
     projectedAvailable: moneyLabel(row.projected_available_amount as string | number | null),
-    crossesTargetOrg: Boolean(row.crosses_target_org),
+    openEnc: moneyLabel(row.open_enc_amount),
     label: [
       row.fiscal_year_name,
       row.org_code,

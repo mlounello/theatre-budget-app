@@ -7,6 +7,7 @@ import { formatCurrency } from "@/lib/format";
 import { resolveRequestedFiscalYearId } from "@/lib/fiscal-year-context";
 import { getFiscalYearOrganizationOptions } from "@/lib/db";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
+import { BudgetPlanningExportButton } from "@/app/budget-planning/budget-planning-export";
 
 type MonthlyBudgetRow = {
   fiscal_year_id?: string | null;
@@ -22,10 +23,10 @@ type MonthlyBudgetRow = {
   month_start?: string | null;
   fiscal_month_index?: string | number | null;
   monthly_allocation?: string | number | null;
-  commitment_count?: string | number | null;
-  submitted_commitments_amount?: string | number | null;
-  approved_incoming_variance_amount?: string | number | null;
-  approved_outgoing_variance_amount?: string | number | null;
+  adjusted_budget?: string | number | null;
+  posted_actual_amount?: string | number | null;
+  open_enc_amount?: string | number | null;
+  pending_net_amount?: string | number | null;
   official_available_amount?: string | number | null;
   projected_available_amount?: string | number | null;
   is_revenue?: boolean | null;
@@ -66,6 +67,9 @@ export default async function InstitutionalBudgetPage({
     q?: string;
     negativeOnly?: string;
     view?: string;
+    month?: string;
+    ib_view?: string;
+    varianceError?: string;
   }>;
 }) {
   const access = await getAccessContext();
@@ -76,8 +80,9 @@ export default async function InstitutionalBudgetPage({
   const requestedFiscalYearId = (resolvedSearchParams?.fiscalYearId ?? "").trim();
   const organizationId = (resolvedSearchParams?.organizationId ?? "").trim();
   const queryText = (resolvedSearchParams?.q ?? "").trim().toLowerCase();
-  const negativeOnly = resolvedSearchParams?.negativeOnly === "1";
+  const negativeOnly = resolvedSearchParams?.negativeOnly === "1" || resolvedSearchParams?.ib_view === "needs_variance";
   const viewMode = resolvedSearchParams?.view === "detail" ? "detail" : "compact";
+  const selectedMonth = /^\d{4}-\d{2}-01$/.test(resolvedSearchParams?.month ?? "") ? resolvedSearchParams!.month : "";
 
   const supabase = await getSupabaseServerClient();
   const { data: fiscalYearData, error: fiscalYearError } = await supabase
@@ -108,9 +113,9 @@ export default async function InstitutionalBudgetPage({
   const organizationOptions = await getFiscalYearOrganizationOptions(fiscalYearId);
 
   let query = supabase
-    .from("v_institutional_monthly_budget_availability")
+    .from("v_monthly_variance_budget")
     .select(
-      "fiscal_year_id, fiscal_year_name, organization_id, org_code, organization_name, account_code_id, account_code, account_category, account_name, budget_plan_month_id, month_start, fiscal_month_index, monthly_allocation, commitment_count, submitted_commitments_amount, approved_incoming_variance_amount, approved_outgoing_variance_amount, official_available_amount, projected_available_amount, is_revenue"
+      "fiscal_year_id, fiscal_year_name, organization_id, org_code, organization_name, account_code_id, account_code, account_category, account_name, budget_plan_month_id, month_start, fiscal_month_index, monthly_allocation, adjusted_budget, posted_actual_amount, open_enc_amount, pending_net_amount, official_available_amount, projected_available_amount, is_revenue"
     )
     .order("fiscal_year_name", { ascending: true })
     .order("org_code", { ascending: true })
@@ -120,8 +125,15 @@ export default async function InstitutionalBudgetPage({
   if (fiscalYearId) query = query.eq("fiscal_year_id", fiscalYearId);
   if (organizationId) query = query.eq("organization_id", organizationId);
 
-  const { data, error } = await query;
-  if (error) throw error;
+  const monthlyRows: MonthlyBudgetRow[] = [];
+  const batchSize = 500;
+  for (let from = 0; ; from += batchSize) {
+    const { data, error } = await query.range(from, from + batchSize - 1);
+    if (error) throw error;
+    monthlyRows.push(...(data ?? []));
+    if ((data?.length ?? 0) < batchSize) break;
+  }
+  const reviewMonths = [...new Set(monthlyRows.flatMap((row) => row.month_start ? [row.month_start] : []))].sort();
 
   let revenueQuery = supabase
     .from("v_institutional_revenue_performance")
@@ -136,7 +148,7 @@ export default async function InstitutionalBudgetPage({
   if (revenueError) throw revenueError;
   const revenueRows = (revenueData ?? []) as RevenuePerformanceRow[];
 
-  const rows = ((data ?? []) as MonthlyBudgetRow[]).filter((row) => {
+  const rows = monthlyRows.filter((row) => !selectedMonth || row.month_start === selectedMonth).filter((row) => {
     if (!queryText) return true;
     return [row.fiscal_year_name, row.org_code, row.organization_name, row.account_code, row.account_name, row.month_start]
       .filter(Boolean)
@@ -145,7 +157,7 @@ export default async function InstitutionalBudgetPage({
       .includes(queryText);
   }).filter((row) => {
     if (!negativeOnly) return true;
-    return asNumber(row.official_available_amount) < 0 || asNumber(row.projected_available_amount) < 0;
+    return !row.is_revenue && asNumber(row.official_available_amount) < 0;
   });
 
   const monthColumns = Array.from(
@@ -194,15 +206,16 @@ export default async function InstitutionalBudgetPage({
   const totals = expenseRows.reduce(
     (summary, row) => {
       summary.allocated += asNumber(row.monthly_allocation);
-      summary.committed += asNumber(row.submitted_commitments_amount);
+      summary.posted += asNumber(row.posted_actual_amount);
+      summary.openEnc += asNumber(row.open_enc_amount);
       summary.available += asNumber(row.official_available_amount);
       summary.projected += asNumber(row.projected_available_amount);
-      if (asNumber(row.official_available_amount) < 0 || asNumber(row.projected_available_amount) < 0) {
+      if (asNumber(row.official_available_amount) < 0) {
         summary.needsVariance += 1;
       }
       return summary;
     },
-    { allocated: 0, committed: 0, available: 0, projected: 0, needsVariance: 0 }
+    { allocated: 0, posted: 0, openEnc: 0, available: 0, projected: 0, needsVariance: 0 }
   );
   const revenueTotals = revenueRows.reduce(
     (summary, row) => {
@@ -243,9 +256,17 @@ export default async function InstitutionalBudgetPage({
     if (organizationId) params.set("organizationId", organizationId);
     if (resolvedSearchParams?.q) params.set("q", resolvedSearchParams.q);
     if (negativeOnly) params.set("negativeOnly", "1");
+    if (selectedMonth) params.set("month", selectedMonth);
     params.set("view", nextView);
     return `/institutional-budget?${params.toString()}`;
   };
+  const exportRows = expenseRows.map((row) => ({
+    "Fiscal Year": row.fiscal_year_name ?? "", "Organization": row.org_code ?? "", "Account": row.account_code ?? "",
+    "Month": row.month_start ?? "", "Adopted Budget": asNumber(row.monthly_allocation),
+    "Adjusted Budget": asNumber(row.adjusted_budget), "App Posted Actuals": asNumber(row.posted_actual_amount),
+    "Open ENC": asNumber(row.open_enc_amount), "Pending Transfers (Net)": asNumber(row.pending_net_amount),
+    "Posted Shortage": Math.max(0, -asNumber(row.official_available_amount))
+  }));
 
   return (
     <section>
@@ -253,7 +274,7 @@ export default async function InstitutionalBudgetPage({
         <p className="eyebrow">Institutional Budget</p>
         <h1>Institutional Budget</h1>
         <p className="heroSubtitle">
-          Follow monthly allocations, commitments, and availability. Revenue targets are reported separately and never become spendable funds.
+          Review posted actuals against the adjusted monthly expense budget. Open ENC is shown separately and never creates a variance shortage.
         </p>
       </header>
 
@@ -264,14 +285,19 @@ export default async function InstitutionalBudgetPage({
           <small>Expense budget in this scope</small>
         </article>
         <article className="projectCard institutionalSummaryCard">
-          <span>Committed</span>
-          <strong>{formatCurrency(totals.committed)}</strong>
-          <small>Submitted commitments</small>
+          <span>Posted actuals</span>
+          <strong>{formatCurrency(totals.posted)}</strong>
+          <small>App postings to compare with Banner</small>
+        </article>
+        <article className="projectCard institutionalSummaryCard">
+          <span>Open ENC</span>
+          <strong>{formatCurrency(totals.openEnc)}</strong>
+          <small>Tracked separately from variances</small>
         </article>
         <article className="projectCard institutionalSummaryCard">
           <span>Available</span>
           <strong className={totals.available < 0 ? "negative" : "positive"}>{formatCurrency(totals.available)}</strong>
-          <small>Official availability</small>
+          <small>Adjusted budget less posted actuals</small>
         </article>
         <article className="projectCard institutionalSummaryCard">
           <span>Needs variance</span>
@@ -310,6 +336,10 @@ export default async function InstitutionalBudgetPage({
             Search
             <input name="q" defaultValue={resolvedSearchParams?.q ?? ""} placeholder="Account, org, or month" />
           </label>
+          <label>Month<select name="month" defaultValue={selectedMonth}>
+            <option value="">All months</option>
+            {reviewMonths.map((month) => <option key={month} value={month}>{monthLabel(month)}</option>)}
+          </select></label>
           <label className="checkboxLabel">
             <input name="negativeOnly" type="checkbox" value="1" defaultChecked={negativeOnly} />
             Needs variance
@@ -317,7 +347,7 @@ export default async function InstitutionalBudgetPage({
           <button className="buttonLink" type="submit">
             Apply
           </button>
-          {(queryText || negativeOnly || organizationId) ? (
+          {(queryText || negativeOnly || organizationId || selectedMonth) ? (
             <Link className="buttonLink" href={`/institutional-budget?fiscalYearId=${encodeURIComponent(fiscalYearId)}&view=${viewMode}`}>
               Clear filters
             </Link>
@@ -382,7 +412,7 @@ export default async function InstitutionalBudgetPage({
           <div>
             <p className="eyebrow">June through May</p>
             <h2>Monthly Availability Matrix</h2>
-            <p className="heroSubtitle">Grouped by organization and account category. Freeze the identifying columns while reviewing each month.</p>
+            <p className="heroSubtitle">Select one or more posted shortages. Export the current view to compare the app’s monthly postings with your Banner export.</p>
           </div>
           <div className="buttonCluster">
             <div className="segmentedControl" aria-label="Matrix detail level">
@@ -393,7 +423,8 @@ export default async function InstitutionalBudgetPage({
                 Detail
               </Link>
             </div>
-            <Link className="buttonLink" href="/variance">
+            <BudgetPlanningExportButton rows={exportRows} headers={Object.keys(exportRows[0] ?? {})} filename={`monthly-posted-actuals-${selectedMonth || "fiscal-year"}.csv`} />
+            <Link className="buttonLink" href={`/variance?fiscalYearId=${encodeURIComponent(fiscalYearId)}`}>
               Open Variance Center
             </Link>
             <button className="buttonLink buttonPrimary" form="bulkVarianceForm" type="submit">
@@ -401,7 +432,9 @@ export default async function InstitutionalBudgetPage({
             </button>
           </div>
         </div>
+        {resolvedSearchParams?.varianceError ? <p className="errorNote" role="alert">{resolvedSearchParams.varianceError}</p> : null}
         <form id="bulkVarianceForm" action={createBulkVarianceFromBucketsAction} className="institutionalBulkForm">
+        <input type="hidden" name="returnParams" value={viewHref(viewMode).split("?")[1]} />
         <div className="tableWrap institutionalGridWrap">
           <table className={`institutionalGrid institutionalGrid-${viewMode}`}>
             <thead>
@@ -451,7 +484,7 @@ export default async function InstitutionalBudgetPage({
                       if (!cell) return <td key={month.monthStart} className="budgetMonthCell emptyMonthCell">-</td>;
                       const officialAvailable = asNumber(cell.official_available_amount);
                       const projectedAvailable = asNumber(cell.projected_available_amount);
-                      const isNegative = officialAvailable < 0 || projectedAvailable < 0;
+                      const isNegative = !gridRow.isRevenue && officialAvailable < 0;
                       return (
                         <td key={month.monthStart} className={isNegative ? "budgetMonthCell negativeMonthCell" : "budgetMonthCell"}>
                           {gridRow.isRevenue ? (
@@ -459,16 +492,21 @@ export default async function InstitutionalBudgetPage({
                           ) : (
                             <div className={officialAvailable < 0 ? "negative monthAvailable" : "positive monthAvailable"}>
                               {formatCurrency(officialAvailable)}
-                              <span>Available</span>
+                              <span>{isNegative ? "Posted shortfall" : "Available after posted"}</span>
                             </div>
                           )}
-                          {viewMode === "detail" ? (
+                          {!gridRow.isRevenue || viewMode === "detail" ? (
                             <div className="monthMeta">
-                              <span><b>{gridRow.isRevenue ? "Target" : "Allocated"}</b> {formatCurrency(asNumber(cell.monthly_allocation))}</span>
-                              {!gridRow.isRevenue ? <span><b>Committed</b> {formatCurrency(asNumber(cell.submitted_commitments_amount))}</span> : null}
-                              {!gridRow.isRevenue ? <span><b>Projected</b> {formatCurrency(projectedAvailable)}</span> : null}
+                              {viewMode === "detail" ? <span><b>{gridRow.isRevenue ? "Target" : "Adopted"}</b> {formatCurrency(asNumber(cell.monthly_allocation))}</span> : null}
+                              {!gridRow.isRevenue ? <>
+                                <span><b>Adjusted</b> {formatCurrency(asNumber(cell.adjusted_budget))}</span>
+                                <span><b>Posted</b> {formatCurrency(asNumber(cell.posted_actual_amount))}</span>
+                                <span><b>Open ENC</b> {formatCurrency(asNumber(cell.open_enc_amount))}</span>
+                                {asNumber(cell.pending_net_amount) !== 0 ? <span><b>After pending transfers</b> {formatCurrency(projectedAvailable)}</span> : null}
+                              </> : null}
                             </div>
                           ) : null}
+                          {isNegative && !cell.budget_plan_month_id ? <small>Set up this account in Budget Planning before transferring.</small> : null}
                           {!gridRow.isRevenue && isNegative && cell.budget_plan_month_id ? (
                             <div className="varianceCellActions">
                               <label className="varianceSelectLabel">

@@ -2683,6 +2683,20 @@ export type Database = {
 
         ];
       };
+      "v_monthly_variance_budget": {
+        Row: {
+          fiscal_year_id: string; fiscal_year_name: string; organization_id: string;
+          org_code: string; organization_name: string; account_code_id: string;
+          account_code: string; account_category: string; account_name: string;
+          budget_plan_month_id: string | null; month_start: string; fiscal_month_index: number | null;
+          is_revenue: boolean; monthly_allocation: number; adjusted_budget: number;
+          posted_actual_amount: number; open_enc_amount: number; pending_net_amount: number;
+          official_available_amount: number; projected_available_amount: number;
+        };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
       "v_institutional_monthly_budget_availability": {
         Row: {
           "fiscal_year_id": string | null;
@@ -3340,7 +3354,9 @@ export type Database = {
       };
     } & Record<string, GenericTableDefinition>;
     Views: Record<string, { Row: Record<string, unknown>; Relationships: [] }>;
-    Functions: Record<string, { Args: Record<string, unknown>; Returns: unknown }>;
+    Functions: {
+      create_monthly_variance: { Args: { p_bucket_ids: string[] }; Returns: string };
+    } & Record<string, { Args: Record<string, unknown>; Returns: unknown }>;
     Enums: Record<string, string>;
     CompositeTypes: Record<string, never>;
   };

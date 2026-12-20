@@ -50,7 +50,7 @@ async function getInstitutionalDashboardWarnings(fiscalYearId: string): Promise<
 }> {
   const supabase = await getSupabaseServerClient();
   let overBudgetQuery = supabase
-      .from("v_institutional_monthly_budget_availability")
+      .from("v_monthly_variance_budget")
       .select("budget_plan_month_id, fiscal_year_name, org_code, account_code, account_name, month_start, official_available_amount")
       .lt("official_available_amount", 0)
       .order("official_available_amount", { ascending: true })
@@ -58,14 +58,15 @@ async function getInstitutionalDashboardWarnings(fiscalYearId: string): Promise<
   let pendingVarianceQuery = supabase
     .from("variance_requests")
     .select("id", { count: "exact", head: true })
-    .in("status", ["draft", "ready_for_review", "submitted"]);
+    .in("status", ["draft", "ready_for_review", "submitted"])
+    .or("triggering_purchase_id.is.null,status.neq.draft");
   let approvedPostedVarianceQuery = supabase
     .from("variance_requests")
     .select("id", { count: "exact", head: true })
     .in("status", ["approved", "posted"]);
   let overBudgetCountQuery = supabase
-    .from("v_institutional_monthly_budget_availability")
-    .select("budget_plan_month_id", { count: "exact", head: true })
+    .from("v_monthly_variance_budget")
+    .select("account_code_id", { count: "exact", head: true })
     .lt("official_available_amount", 0);
 
   if (fiscalYearId) {
@@ -437,7 +438,7 @@ export default async function DashboardPage({
           <AttentionCard
             title="Budget Shortages"
             count={institutionalWarnings.overBudgetCount}
-            description="Institutional monthly buckets with a negative official balance."
+            description="Monthly expense budgets short after posted actuals, excluding open ENC."
             href={`/institutional-budget?fiscalYearId=${encodeURIComponent(fiscalYearId)}&ib_view=needs_variance`}
             actionLabel="Review Shortages"
             items={institutionalWarnings.overBudgetBuckets.map((bucket) => ({

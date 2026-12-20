@@ -5,6 +5,7 @@ import { getAccessContext } from "@/lib/access";
 import type { Database } from "@/lib/database.types";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
+import { postedVarianceTargetError } from "@/lib/monthly-variance-review";
 
 function asNumber(value: string | number | null | undefined): number {
   const parsed = Number(value ?? 0);
@@ -54,7 +55,7 @@ async function getVarianceFundingState(
     );
   } else if (targetBudgetPlanMonthId) {
     const { data: bucket, error: bucketError } = await supabase
-      .from("v_institutional_monthly_budget_availability")
+      .from("v_monthly_variance_budget")
       .select("official_available_amount")
       .eq("budget_plan_month_id", targetBudgetPlanMonthId)
       .maybeSingle();
@@ -145,24 +146,39 @@ export async function addVarianceSourceLineAction(
       if (!targetBudgetPlanMonthId) return err("No institutional target bucket is linked to this variance.");
     }
 
-    const { count: matchingTargetCount, error: matchingTargetError } = await supabase
+    const { data: matchingTarget, error: matchingTargetError } = await supabase
       .from("variance_request_targets")
-      .select("id", { count: "exact", head: true })
+      .select("shortage_amount")
       .eq("variance_request_id", varianceRequestId)
-      .eq("budget_plan_month_id", targetBudgetPlanMonthId);
+      .eq("budget_plan_month_id", targetBudgetPlanMonthId).maybeSingle();
     if (matchingTargetError) return err(matchingTargetError.message);
-    if (requestedToBudgetPlanMonthId && (matchingTargetCount ?? 0) === 0) return err("That target bucket is not attached to this variance.");
+    if (requestedToBudgetPlanMonthId && !matchingTarget && variance.target_budget_plan_month_id !== targetBudgetPlanMonthId) return err("That target bucket is not attached to this variance.");
+    if (fromBudgetPlanMonthId === targetBudgetPlanMonthId) return err("Choose a different source and target month/account.");
 
     const { data: targetBucket, error: targetBucketError } = await supabase
-      .from("v_institutional_monthly_budget_availability")
-      .select("budget_plan_month_id, fiscal_year_id, organization_id, account_code_id, month_start")
+      .from("v_monthly_variance_budget")
+      .select("budget_plan_month_id, fiscal_year_id, organization_id, account_code_id, month_start, official_available_amount, is_revenue")
       .eq("budget_plan_month_id", targetBudgetPlanMonthId)
       .maybeSingle();
     if (targetBucketError) return err(targetBucketError.message);
     if (!targetBucket) return err("Target budget month not found.");
+    if (targetBucket.is_revenue) return err("Revenue targets do not receive expense budget variances.");
+    if (!variance.triggering_purchase_id) {
+      if (!matchingTarget) return err("The monthly target is not attached to the request.");
+      const expected = asNumber(matchingTarget.shortage_amount);
+      if (expected <= 0 || Math.round(expected * 100) !== Math.round(-asNumber(targetBucket.official_available_amount) * 100)) {
+        return err("The posted shortage changed. Review the current monthly worklist before adding funding.");
+      }
+      const { data: lines, error } = await supabase.from("variance_request_lines").select("transfer_amount")
+        .eq("variance_request_id", varianceRequestId).eq("to_budget_plan_month_id", targetBudgetPlanMonthId);
+      if (error) return err(error.message);
+      const cents = (amount: number) => Math.round(amount * 100);
+      const used = (lines ?? []).reduce((sum, line) => sum + cents(asNumber(line.transfer_amount)), 0);
+      if (used + cents(transferAmount) > cents(expected)) return err("This transfer exceeds what this monthly target still needs.");
+    }
 
     const { data: sourceBucket, error: sourceError } = await supabase
-      .from("v_institutional_monthly_budget_availability")
+      .from("v_monthly_variance_budget")
       .select("budget_plan_month_id, fiscal_year_id, organization_id, account_code_id, month_start, official_available_amount, projected_available_amount, is_revenue")
       .eq("budget_plan_month_id", fromBudgetPlanMonthId)
       .maybeSingle();
@@ -321,12 +337,39 @@ export async function updateVarianceStatusAction(
 
     const { data: existing, error: existingError } = await supabase
       .from("variance_requests")
-      .select("id, status")
+      .select("id, status, triggering_purchase_id")
       .eq("id", varianceRequestId)
       .single();
     if (existingError || !existing) return err("Variance request not found.");
     const fromStatus = String(existing.status ?? "draft");
     if (fromStatus === nextStatus) return ok("Variance status is unchanged.");
+    if (!existing.triggering_purchase_id && ["ready_for_review", "submitted", "approved"].includes(nextStatus)) {
+      const [targets, lines] = await Promise.all([
+        supabase.from("variance_request_targets").select("budget_plan_month_id, shortage_amount").eq("variance_request_id", varianceRequestId),
+        supabase.from("variance_request_lines").select("from_budget_plan_month_id, to_budget_plan_month_id, transfer_amount").eq("variance_request_id", varianceRequestId)
+      ]);
+      if (targets.error || lines.error) return err(targets.error?.message ?? lines.error?.message ?? "Could not verify variance funding.");
+      const targetIds = (targets.data ?? []).map((line) => line.budget_plan_month_id);
+      const sourceIds = (lines.data ?? []).map((line) => line.from_budget_plan_month_id);
+      const ids = [...new Set([...targetIds, ...sourceIds])];
+      if (!ids.length) return err("Select and fund at least one monthly target.");
+      const { data: budget, error } = await supabase.from("v_monthly_variance_budget")
+        .select("budget_plan_month_id, official_available_amount, projected_available_amount, is_revenue").in("budget_plan_month_id", ids);
+      if (error) return err(error.message);
+      const byId = new Map((budget ?? []).map((row) => [row.budget_plan_month_id, row]));
+      const failure = postedVarianceTargetError((targets.data ?? []).map((line) => {
+        const bucket = byId.get(line.budget_plan_month_id);
+        return { id: line.budget_plan_month_id, expected: asNumber(line.shortage_amount),
+          current: bucket && !bucket.is_revenue ? Math.max(0, -asNumber(bucket.official_available_amount)) : null };
+      }), (lines.data ?? []).map((line) => ({ targetId: line.to_budget_plan_month_id, amount: asNumber(line.transfer_amount) })));
+      if (failure) return err(failure);
+      if (sourceIds.some((sourceId) => !byId.has(sourceId) || asNumber(byId.get(sourceId)?.projected_available_amount) < 0)) {
+        return err("A funding source no longer has enough after pending transfers. Review the source lines.");
+      }
+    }
+    if (!existing.triggering_purchase_id && nextStatus === "posted" && fromStatus !== "approved") {
+      return err("Approve this monthly variance before marking it posted.");
+    }
 
     const timestampColumn =
       nextStatus === "submitted"

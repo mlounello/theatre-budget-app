@@ -327,75 +327,13 @@ export async function detectVarianceRequirement(
   return { varianceRequired: shortageAmount > 0, shortageAmount: Number(shortageAmount.toFixed(2)), fiscalYearId };
 }
 
-export async function createDraftVarianceRequest(
-  supabase: unknown,
-  params: {
-    fiscalYearId: string;
-    triggeringPurchaseId: string;
-    targetBudgetPlanMonthId?: string | null;
-    shortageAmount: number;
-    userId: string | null;
-    reason: string;
-  }
-): Promise<void> {
-  const db = asDb(supabase);
-  let existingQuery = db
-    .from("variance_requests")
-    .select("id")
-    .eq("triggering_purchase_id", params.triggeringPurchaseId)
-    .in("status", ["draft", "ready_for_review", "submitted", "approved"])
-    .order("created_at", { ascending: false })
-    .limit(1);
-  if (params.targetBudgetPlanMonthId) existingQuery = existingQuery.eq("target_budget_plan_month_id", params.targetBudgetPlanMonthId);
-  const { data: existing, error: existingError } = await existingQuery.maybeSingle();
-  if (existingError) throw new Error(existingError.message);
-  const existingRow = existing as { id?: string } | null;
-
-  if (existingRow?.id) {
-    const { error } = await db
-      .from("variance_requests")
-      .update({
-        fiscal_year_id: params.fiscalYearId,
-        reason: params.reason,
-        target_budget_plan_month_id: params.targetBudgetPlanMonthId ?? null,
-        total_transfer_amount: params.shortageAmount
-      })
-      .eq("id", existingRow.id);
-    if (error) throw new Error(error.message);
-    return;
-  }
-
-  const { data: variance, error } = await db
-    .from("variance_requests")
-    .insert({
-      fiscal_year_id: params.fiscalYearId,
-      triggering_purchase_id: params.triggeringPurchaseId,
-      target_budget_plan_month_id: params.targetBudgetPlanMonthId ?? null,
-      status: "draft",
-      reason: params.reason,
-      total_transfer_amount: params.shortageAmount,
-      created_by_user_id: params.userId
-    })
-    .select("id")
-    .single();
-  const varianceRow = variance as { id?: string } | null;
-  if (error || !varianceRow?.id) throw new Error(error?.message ?? "Could not create variance draft.");
-
-  const { error: eventError } = await db.from("variance_events").insert({
-    variance_request_id: varianceRow.id,
-    from_status: null,
-    to_status: "draft",
-    changed_by_user_id: params.userId,
-    note: "Variance draft created from institutional budget shortage"
-  });
-  if (eventError) throw new Error(eventError.message);
-}
-
 export async function createInstitutionalCommitmentForPurchase(
   supabase: unknown,
   purchaseId: string,
   userId: string | null = null
 ): Promise<InstitutionalSyncResult> {
+  // Existing callers may still pass an actor; syncing no longer creates a variance.
+  void userId;
   const db = asDb(supabase);
 
   const { data: purchase, error: purchaseError } = await db
@@ -588,16 +526,6 @@ export async function createInstitutionalCommitmentForPurchase(
     db,
     commitments.map((row) => row.budget_plan_month_id as string)
   );
-  if (variance.varianceRequired && variance.fiscalYearId) {
-    await createDraftVarianceRequest(db, {
-      fiscalYearId: variance.fiscalYearId,
-      triggeringPurchaseId: purchaseId,
-      targetBudgetPlanMonthId: commitments[0]?.budget_plan_month_id as string | undefined,
-      shortageAmount: variance.shortageAmount,
-      userId,
-      reason: `Institutional monthly budget shortage for ${purchaseRow.title ?? "purchase"} (${purchaseId}).`
-    });
-  }
 
   return {
     ok: true,
