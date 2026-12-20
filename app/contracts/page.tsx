@@ -92,6 +92,7 @@ export default async function ContractsPage({
     hiring_session?: string;
     hiring_production?: string;
     hiring_view?: string;
+    hiring_banner?: string;
   }>;
 }) {
   const access = await getAccessContext();
@@ -130,6 +131,9 @@ export default async function ContractsPage({
   const sessionFilter = (resolvedSearchParams?.hiring_session ?? "").trim();
   const productionFilter = (resolvedSearchParams?.hiring_production ?? "").trim();
   const viewFilter = (resolvedSearchParams?.hiring_view ?? "all").trim();
+  const bannerFilter = resolvedSearchParams?.hiring_banner ?? "";
+  const matchesBannerFilter = (row: { status: string; bannerPostedOn: string | null }) => bannerFilter === "matched" ? Boolean(row.bannerPostedOn)
+    : bannerFilter === "unmatched" ? !row.bannerPostedOn && row.status !== "cancelled" : true;
   const today = new Date();
   const dueCutoff = new Date(today);
   dueCutoff.setDate(dueCutoff.getDate() + 30);
@@ -174,6 +178,7 @@ export default async function ContractsPage({
   const visibleContractById = new Map(visibleContracts.map((contract) => [contract.id, contract]));
   const dateSortValue = (value: string | null) => value || "9999-12-31";
   const scheduledInstallments = visibleInstallments
+    .filter(matchesBannerFilter)
     .map((installment) => ({ installment, contract: visibleContractById.get(installment.contractId) }))
     .filter((entry): entry is { installment: (typeof installments)[number]; contract: (typeof contracts)[number] } => Boolean(entry.contract))
     .sort((a, b) => {
@@ -184,7 +189,7 @@ export default async function ContractsPage({
       return dateSortValue(a.installment.dueDate).localeCompare(dateSortValue(b.installment.dueDate));
     });
   const scheduledUnionContributions = unionContributions
-    .filter((contribution) => visibleContractIds.has(contribution.contractId))
+    .filter((contribution) => visibleContractIds.has(contribution.contractId) && matchesBannerFilter(contribution))
     .map((contribution) => ({ contribution, contract: visibleContractById.get(contribution.contractId) }))
     .filter((entry): entry is { contribution: (typeof unionContributions)[number]; contract: (typeof contracts)[number] } => Boolean(entry.contract))
     .sort((a, b) => {
@@ -241,6 +246,7 @@ export default async function ContractsPage({
             <label>Session<select name="hiring_session" defaultValue={sessionFilter}><option value="">All sessions</option><option value="summer">Summer</option><option value="fall">Fall</option><option value="winter">Winter</option><option value="spring">Spring</option></select></label>
             <label>Production<select name="hiring_production" defaultValue={productionFilter}><option value="">All productions</option>{projectOptions.filter((project) => project.fiscalYearId === selectedFiscalYearId).map((project) => <option key={project.id} value={project.id}>{project.label}</option>)}</select></label>
             <label>View<select name="hiring_view" defaultValue={viewFilter}><option value="all">All Hiring</option><option value="payments">Payment Schedule</option><option value="checks_due">Checks Due</option><option value="needs_attention">Needs Attention</option></select></label>
+            {viewFilter === "payments" ? <label>Banner match<select name="hiring_banner" defaultValue={bannerFilter}><option value="">All payments</option><option value="unmatched">Not matched to Banner</option><option value="matched">Matched to Banner</option></select></label> : null}
             <button type="submit" className="tinyButton">Apply</button>
           </form>
           {canManageContracts ? <CreateHiringDrawers
@@ -264,6 +270,7 @@ export default async function ContractsPage({
               <p className="helperText">
                 These commitments remain allocated to their budgets, projects, and departments, but are managed here instead of in the purchasing queue.
               </p>
+              <p className="helperText">Match each Banner YTD line by choosing the paid status and entering Banner’s posting date and amount. Payroll does not create open ENC. A payment marked paid before this feature may still need its Banner date confirmed.</p>
             </div>
           </div>
           {canManageContracts && bulkCheckRequestItems.length > 0 ? (
@@ -282,6 +289,7 @@ export default async function ContractsPage({
                       <small>
                         {contract.contractRole || "Role not set"} · {contract.projectName} · {installment.paymentChannel === "payroll" ? `Pay date ${shortDate(installment.dueDate)}` : `Due ${shortDate(installment.dueDate)} · Mail by ${shortDate(installment.mailBy)}`}
                       </small>
+                      {installment.bannerPostedOn ? <small>Banner posted {shortDate(installment.bannerPostedOn)}{installment.bannerDocumentNumber ? ` · ${installment.bannerDocumentNumber}` : ""}</small> : installment.status === "check_paid" ? <small>Paid · Banner posting not verified</small> : null}
                     </div>
                     <StatusPill tone={installmentTone(installment.status)}>{installmentLabel(installment.status, installment.paymentChannel)}</StatusPill>
                     <div className="contractCheckActions">
@@ -309,6 +317,7 @@ export default async function ContractsPage({
                       <small>
                         {contract.contractorName} · {contract.contractRole || "Role not set"} · {contract.projectName} · {contribution.percentage}% · Due {shortDate(contribution.dueDate)}
                       </small>
+                      {contribution.bannerPostedOn ? <small>Banner posted {shortDate(contribution.bannerPostedOn)}{contribution.bannerDocumentNumber ? ` · ${contribution.bannerDocumentNumber}` : ""}</small> : contribution.status === "check_paid" ? <small>Paid · Banner posting not verified</small> : null}
                     </div>
                     <StatusPill tone={installmentTone(contribution.status)}>{installmentLabel(contribution.status)}</StatusPill>
                     <div className="contractCheckActions">

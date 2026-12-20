@@ -5,6 +5,7 @@ import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { getAccessContext } from "@/lib/access";
 import { createInstitutionalCommitmentForPurchase } from "@/lib/institutional-budget";
 import type { PurchaseStatus } from "@/lib/types";
+import { hiringPaymentPurchaseStatus } from "@/lib/hiring-banner-posting";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { type InstallmentStatus, ensurePmOrAdmin, parseProductionProjectIds, getGuestArtistDefaults, parseEngagementType, parseCompensationBasis, payrollSchedule, parseInstallmentCount, loadUnionCalculation, validateProductionProjectFiscalYear, guestCheckDefaults, checkRequestValues, installmentCheckRequestValues, uploadContractW9, parseContractSessions, parseHrOnboardingStatus, nullableFormText, syncContractProductions, artistInstallmentAmounts, installmentScheduleValues, contractPaymentOrderDate, isMissingInstallmentScheduleColumn, createUnionContributionRows } from "@/app/contracts/actions/_shared";
 
@@ -14,13 +15,6 @@ function parseWorkflowStatus(value: FormDataEntryValue | null): ContractWorkflow
   const raw = String(value ?? "w9_requested").trim().toLowerCase();
   if (raw === "contract_sent" || raw === "contract_signed_returned" || raw === "siena_signed" || raw === "cancelled") return raw;
   return "w9_requested";
-}
-
-function purchaseStatusForInstallmentStatus(status: InstallmentStatus): PurchaseStatus {
-  if (status === "cancelled") return "cancelled";
-  if (status === "check_paid") return "posted";
-  if (status === "check_request_submitted") return "encumbered";
-  return "requested";
 }
 
 function contractPaymentRequestedAmount(status: PurchaseStatus, amount: number): number {
@@ -169,12 +163,17 @@ export async function updateContractDetailsAction(
 
     const { data: installments, error: installmentsError } = await supabase
       .from("contract_installments")
-      .select("id, purchase_id, installment_number, status")
+      .select("id, purchase_id, installment_number, installment_amount, status")
       .eq("contract_id", contractId)
       .order("installment_number", { ascending: true });
     if (installmentsError) return err(installmentsError.message);
 
     const installmentsList = installments ?? [];
+    const parts = artistInstallmentAmounts(contractValue, installmentCount, unionCalculation);
+    if (installmentsList.some((row) => row.status === "check_paid" &&
+      Math.round(Number(row.installment_amount) * 100) !== Math.round((parts[Number(row.installment_number) - 1] ?? 0) * 100))) {
+      return err("A contract edit cannot change the amount of an already paid installment or paycheck.");
+    }
     const { data: existingUnionContributions, error: existingUnionError } = await supabase
       .from("contract_union_contributions")
       .select("id, purchase_id, status")
@@ -277,7 +276,6 @@ export async function updateContractDetailsAction(
 
     const retainedInstallments = installmentsList.filter((installment) => Number(installment.installment_number ?? 1) <= installmentCount);
     const existingNumbers = new Set(retainedInstallments.map((installment) => Number(installment.installment_number ?? 1)));
-    const parts = artistInstallmentAmounts(contractValue, installmentCount, unionCalculation);
 
     for (let installmentNumber = 1; installmentNumber <= installmentCount; installmentNumber += 1) {
       if (existingNumbers.has(installmentNumber)) continue;
@@ -407,7 +405,7 @@ export async function updateContractDetailsAction(
       if (!installment.purchase_id) continue;
 
       const purchaseId = installment.purchase_id as string;
-      const nextStatus = purchaseStatusForInstallmentStatus(installmentStatus);
+      const nextStatus = hiringPaymentPurchaseStatus(installmentStatus, engagementType === "temporary_employee");
       const requestedAmount = contractPaymentRequestedAmount(nextStatus, installmentAmount);
       const encumberedAmount = contractPaymentEncumberedAmount(nextStatus, installmentAmount);
       const postedAmount = contractPaymentPostedAmount(nextStatus, installmentAmount);
@@ -429,7 +427,7 @@ export async function updateContractDetailsAction(
           ordered_on: nextOrderDate,
           status: nextStatus,
           procurement_status: nextStatus === "cancelled" ? "cancelled" : nextStatus === "posted" ? "paid" : nextStatus === "encumbered" ? "ordered" : "requested",
-          posted_date: nextStatus === "posted" ? new Date().toISOString().slice(0, 10) : null
+          ...(nextStatus === "posted" ? {} : { posted_date: null })
         })
         .eq("id", purchaseId)
         .select("id")

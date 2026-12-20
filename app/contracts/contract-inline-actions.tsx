@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { updateContractInstallmentStatusAction } from "@/app/contracts/actions/payments";
 import { updateContractWorkflowAction } from "@/app/contracts/actions/details";
 import type { ActionState } from "@/lib/action-helpers";
@@ -8,6 +8,7 @@ import { ActionNotice } from "@/components/ui/action-notice";
 import { PendingButton } from "@/components/ui/pending-button";
 import { StatusSelector } from "@/components/ui/status-controls";
 import type { ContractInstallmentRow, ContractRow } from "@/lib/db";
+import { BannerPostingFields } from "./banner-posting-fields";
 
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
 
@@ -54,6 +55,7 @@ export function ContractWorkflowControl({
 
 export function ContractInstallmentControl({ installment }: { installment: ContractInstallmentRow }) {
   const [state, formAction] = useActionState(updateContractInstallmentStatusAction, initialState);
+  const [status, setStatus] = useState(installment.status);
   const isPayroll = installment.paymentChannel === "payroll";
 
   return (
@@ -68,17 +70,18 @@ export function ContractInstallmentControl({ installment }: { installment: Contr
         <StatusSelector label={isPayroll ? "Paycheck status" : "Payment status"}>
           <select
             name="status"
-            defaultValue={installment.status}
+            value={status} onChange={(event) => setStatus(event.target.value as typeof status)}
             aria-label={`${isPayroll ? "Paycheck" : "Payment"} status for ${isPayroll ? "paycheck" : "installment"} ${installment.installmentNumber}`}
           >
-            <option value="planned">{isPayroll ? "Planned" : "Not Submitted"}</option>
-            <option value="check_request_submitted">{isPayroll ? "Submitted to Payroll" : "Check Request Submitted"}</option>
+            <option value="planned" disabled={Boolean(installment.bannerPostedOn)}>{isPayroll ? "Planned" : "Not Submitted"}</option>
+            <option value="check_request_submitted" disabled={Boolean(installment.bannerPostedOn)}>{isPayroll ? "Submitted to Payroll" : "Check Request Submitted"}</option>
             <option value="check_paid">{isPayroll ? "Paid through Payroll" : "Check Paid"}</option>
-            <option value="cancelled">Canceled</option>
+            <option value="cancelled" disabled={Boolean(installment.bannerPostedOn)}>Canceled</option>
           </select>
         </StatusSelector>
+        {status === "check_paid" ? <BannerPostingFields postedOn={installment.bannerPostedOn} document={installment.bannerDocumentNumber} amount={installment.installmentAmount} /> : null}
         <PendingButton type="submit" className="tinyButton" pendingLabel="Saving…">
-          Save
+          {status === "check_paid" ? "Record Banner posting" : "Save"}
         </PendingButton>
       </form>
     </>

@@ -349,6 +349,8 @@ export type Database = {
           "status": string;
           "check_request_submitted_on": string | null;
           "check_paid_on": string | null;
+          "banner_posted_on": string | null;
+          "banner_document_number": string | null;
           "created_at": string;
           "updated_at": string;
           "due_date": string | null;
@@ -379,6 +381,8 @@ export type Database = {
           "status"?: string;
           "check_request_submitted_on"?: string | null;
           "check_paid_on"?: string | null;
+          "banner_posted_on"?: string | null;
+          "banner_document_number"?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
           "due_date"?: string | null;
@@ -409,6 +413,8 @@ export type Database = {
           "status"?: string;
           "check_request_submitted_on"?: string | null;
           "check_paid_on"?: string | null;
+          "banner_posted_on"?: string | null;
+          "banner_document_number"?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
           "due_date"?: string | null;
@@ -484,6 +490,8 @@ export type Database = {
           "status": string;
           "check_request_submitted_on": string | null;
           "check_paid_on": string | null;
+          "banner_posted_on": string | null;
+          "banner_document_number": string | null;
           "created_at": string;
           "updated_at": string;
           "automation_status": string;
@@ -519,6 +527,8 @@ export type Database = {
           "status"?: string;
           "check_request_submitted_on"?: string | null;
           "check_paid_on"?: string | null;
+          "banner_posted_on"?: string | null;
+          "banner_document_number"?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
           "automation_status"?: string;
@@ -554,6 +564,8 @@ export type Database = {
           "status"?: string;
           "check_request_submitted_on"?: string | null;
           "check_paid_on"?: string | null;
+          "banner_posted_on"?: string | null;
+          "banner_document_number"?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
           "automation_status"?: string;

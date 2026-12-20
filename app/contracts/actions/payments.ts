@@ -6,6 +6,25 @@ import { createInstitutionalCommitmentForPurchase } from "@/lib/institutional-bu
 import type { PurchaseStatus } from "@/lib/types";
 import { type ActionState, emptyState, ok, err, getErrorMessage, parseMoney } from "@/lib/action-helpers";
 import { type InstallmentStatus, ensurePmOrAdmin, installmentScheduleValues, installmentCheckRequestValues, contractPaymentOrderDate } from "@/app/contracts/actions/_shared";
+import { hiringPaymentPurchaseStatus, validateHiringBannerPosting } from "@/lib/hiring-banner-posting";
+
+async function readBannerPosting(supabase: Awaited<ReturnType<typeof getSupabaseServerClient>>, formData: FormData,
+  purchaseId: string | null, expectedAmount: number) {
+  if (!purchaseId) throw new Error("This payment is missing its linked budget record. Fix the hire before reconciling it.");
+  const { data: purchase, error: purchaseError } = await supabase.from("purchases").select("fiscal_year_id").eq("id", purchaseId).single();
+  if (purchaseError || !purchase?.fiscal_year_id) throw new Error("Could not resolve the fiscal year of this payment.");
+  const { data: year, error } = await supabase.from("fiscal_years").select("start_date,end_date").eq("id", purchase.fiscal_year_id).single();
+  if (error || !year?.start_date || !year.end_date) throw new Error("Could not resolve the date range of this fiscal year.");
+  return validateHiringBannerPosting({ date: String(formData.get("bannerPostedOn") ?? ""), amount: String(formData.get("bannerAmount") ?? ""),
+    reference: String(formData.get("bannerDocumentNumber") ?? ""), expectedAmount, startDate: year.start_date, endDate: year.end_date,
+    today: new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()) });
+}
+
+function refreshHiringPostingViews() {
+  revalidatePath("/institutional-budget");
+  revalidatePath("/institutional-budget/month-end");
+  revalidatePath("/variance");
+}
 
 function parseInstallmentStatus(value: FormDataEntryValue | null): InstallmentStatus {
   const raw = String(value ?? "planned").trim().toLowerCase();
@@ -31,7 +50,7 @@ export async function updateContractInstallmentStatusAction(
 
     const { data: installment, error: installmentError } = await supabase
       .from("contract_installments")
-      .select("id, contract_id, purchase_id, installment_amount, status, contracts!inner(project_id)")
+      .select("id, contract_id, purchase_id, installment_amount, payment_channel, status, check_request_submitted_on, check_paid_on, banner_posted_on, contracts!inner(project_id)")
       .eq("id", installmentId)
       .single();
     if (installmentError || !installment) return err("Installment not found.");
@@ -44,31 +63,28 @@ export async function updateContractInstallmentStatusAction(
 
     const amount = parseMoney(String(installment.installment_amount ?? "0"));
     if (amount === 0) return err("Installment amount must be non-zero.");
+    if (installment.banner_posted_on && nextStatus !== "check_paid") return err("This payment is reconciled to Banner. Correct the posting details instead of changing it to unpaid.");
+    const banner = nextStatus === "check_paid" ? await readBannerPosting(supabase, formData, installment.purchase_id, amount) : null;
 
-    let purchaseStatus: PurchaseStatus = "requested";
+    const purchaseStatus: PurchaseStatus = hiringPaymentPurchaseStatus(nextStatus, installment.payment_channel === "payroll");
     let requestedAmount = 0;
     let encumberedAmount = 0;
     let postedAmount = 0;
     let procurementStatus = "requested";
-    let postedDate: string | null = null;
 
-    if (nextStatus === "cancelled") {
-      purchaseStatus = "cancelled";
+    if (purchaseStatus === "cancelled") {
       procurementStatus = "cancelled";
-    } else if (nextStatus === "check_request_submitted") {
-      purchaseStatus = "encumbered";
+    } else if (purchaseStatus === "encumbered") {
       encumberedAmount = amount;
       procurementStatus = "ordered";
-    } else if (nextStatus === "check_paid") {
-      purchaseStatus = "posted";
+    } else if (purchaseStatus === "posted") {
       postedAmount = amount;
       procurementStatus = "paid";
-      postedDate = new Date().toISOString().slice(0, 10);
     } else {
       requestedAmount = amount;
     }
 
-    if (installment.purchase_id) {
+    if (installment.purchase_id && !banner) {
       const { data: purchaseUpdated, error: purchaseUpdateError } = await supabase
         .from("purchases")
         .update({
@@ -77,7 +93,7 @@ export async function updateContractInstallmentStatusAction(
           encumbered_amount: encumberedAmount,
           pending_cc_amount: 0,
           posted_amount: postedAmount,
-          posted_date: postedDate,
+          posted_date: null,
           procurement_status: procurementStatus
         })
         .eq("id", installment.purchase_id as string)
@@ -88,7 +104,7 @@ export async function updateContractInstallmentStatusAction(
 
       const { error: eventError } = await supabase.from("purchase_events").insert({
         purchase_id: installment.purchase_id as string,
-        from_status: (purchaseStatus === "encumbered" ? "requested" : purchaseStatus === "posted" ? "encumbered" : "requested") as PurchaseStatus,
+        from_status: hiringPaymentPurchaseStatus(parseInstallmentStatus(installment.status), installment.payment_channel === "payroll"),
         to_status: purchaseStatus,
         estimated_amount_snapshot: amount,
         requested_amount_snapshot: requestedAmount,
@@ -104,19 +120,21 @@ export async function updateContractInstallmentStatusAction(
     }
 
     const today = new Date().toISOString().slice(0, 10);
-    const { data: installmentUpdated, error: installmentUpdateError } = await supabase
+    let updateInstallment = supabase
       .from("contract_installments")
       .update({
         status: nextStatus,
-        check_request_submitted_on: nextStatus === "check_request_submitted" || nextStatus === "check_paid" ? today : null,
-        check_paid_on: nextStatus === "check_paid" ? today : null,
+        check_request_submitted_on: nextStatus === "check_request_submitted" ? installment.check_request_submitted_on ?? today : nextStatus === "check_paid" ? installment.check_request_submitted_on : null,
+        check_paid_on: nextStatus === "check_paid" ? installment.check_paid_on ?? today : null,
+        banner_posted_on: banner?.date ?? null,
+        banner_document_number: banner?.document ?? null,
         ...(nextStatus === "cancelled"
           ? { automation_status: "not_ready", automation_ready_at: null, automation_ready_by_user_id: null }
           : {})
       })
-      .eq("id", installmentId)
-      .select("id")
-      .maybeSingle();
+      .eq("id", installmentId);
+    if (banner) updateInstallment = updateInstallment.eq("installment_amount", amount);
+    const { data: installmentUpdated, error: installmentUpdateError } = await updateInstallment.select("id").maybeSingle();
     if (installmentUpdateError) return err(installmentUpdateError.message);
     if (!installmentUpdated?.id) return err("Installment status update was not applied.");
 
@@ -124,7 +142,8 @@ export async function updateContractInstallmentStatusAction(
     revalidatePath("/");
     revalidatePath("/overview");
     revalidatePath(`/projects/${projectId}`);
-    return ok("Installment status updated.");
+    refreshHiringPostingViews();
+    return ok(banner ? "Banner posting recorded." : "Installment status updated.");
   } catch (error) {
     return err(getErrorMessage(error, "Could not update installment status."));
   }
@@ -239,7 +258,7 @@ export async function updateUnionContributionStatusAction(
     const nextStatus = parseInstallmentStatus(formData.get("status"));
     const { data: contribution, error } = await supabase
       .from("contract_union_contributions")
-      .select("id, purchase_id, amount, contracts!inner(project_id)")
+      .select("id, purchase_id, amount, check_request_submitted_on, check_paid_on, banner_posted_on, contracts!inner(project_id)")
       .eq("id", contributionId)
       .single();
     if (error || !contribution) return err("Union contribution not found.");
@@ -249,6 +268,8 @@ export async function updateUnionContributionStatusAction(
     await ensurePmOrAdmin(projectId, user.id);
 
     const amount = Number(contribution.amount ?? 0);
+    if (contribution.banner_posted_on && nextStatus !== "check_paid") return err("This payment is reconciled to Banner. Correct the posting details instead of changing it to unpaid.");
+    const banner = nextStatus === "check_paid" ? await readBannerPosting(supabase, formData, contribution.purchase_id, amount) : null;
     const purchaseStatus: PurchaseStatus =
       nextStatus === "cancelled"
         ? "cancelled"
@@ -257,8 +278,8 @@ export async function updateUnionContributionStatusAction(
           : nextStatus === "check_request_submitted"
             ? "encumbered"
             : "requested";
-    if (contribution.purchase_id) {
-      const { error: purchaseError } = await supabase
+    if (contribution.purchase_id && !banner) {
+      const { data: linked, error: purchaseError } = await supabase
         .from("purchases")
         .update({
           status: purchaseStatus,
@@ -267,30 +288,37 @@ export async function updateUnionContributionStatusAction(
           posted_amount: purchaseStatus === "posted" ? amount : 0,
           pending_cc_amount: 0,
           procurement_status: purchaseStatus === "cancelled" ? "cancelled" : purchaseStatus === "posted" ? "paid" : purchaseStatus === "encumbered" ? "ordered" : "requested",
-          posted_date: purchaseStatus === "posted" ? new Date().toISOString().slice(0, 10) : null
+          posted_date: null
         })
-        .eq("id", contribution.purchase_id as string);
+        .eq("id", contribution.purchase_id as string).select("id").maybeSingle();
       if (purchaseError) return err(purchaseError.message);
+      if (!linked) return err("The linked fund payment update was not applied.");
       await createInstitutionalCommitmentForPurchase(supabase, contribution.purchase_id as string, user.id);
     }
     const today = new Date().toISOString().slice(0, 10);
-    const { error: updateError } = await supabase
+    let updateContribution = supabase
       .from("contract_union_contributions")
       .update({
         status: nextStatus,
-        check_request_submitted_on: nextStatus === "check_request_submitted" || nextStatus === "check_paid" ? today : null,
-        check_paid_on: nextStatus === "check_paid" ? today : null,
+        check_request_submitted_on: nextStatus === "check_request_submitted" ? contribution.check_request_submitted_on ?? today : nextStatus === "check_paid" ? contribution.check_request_submitted_on : null,
+        check_paid_on: nextStatus === "check_paid" ? contribution.check_paid_on ?? today : null,
+        banner_posted_on: banner?.date ?? null,
+        banner_document_number: banner?.document ?? null,
         ...(nextStatus === "cancelled"
           ? { automation_status: "not_ready", automation_ready_at: null, automation_ready_by_user_id: null }
           : {})
       })
       .eq("id", contributionId);
+    if (banner) updateContribution = updateContribution.eq("amount", amount);
+    const { data: updated, error: updateError } = await updateContribution.select("id").maybeSingle();
     if (updateError) return err(updateError.message);
+    if (!updated) return err("Union fund status update was not applied.");
     revalidatePath("/contracts");
     revalidatePath("/");
     revalidatePath("/overview");
     revalidatePath(`/projects/${projectId}`);
-    return ok("Union fund status updated.");
+    refreshHiringPostingViews();
+    return ok(banner ? "Banner posting recorded." : "Union fund status updated.");
   } catch (error) {
     return err(getErrorMessage(error, "Could not update union fund status."));
   }
