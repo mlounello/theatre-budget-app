@@ -16,7 +16,7 @@ async function load(path) {
   new Function("require", "module", "exports", outputText)(require, module, module.exports);
   return module.exports;
 }
-const { parseBannerMonthlyRows, compareBannerMonths, wizardTransferIssue } = await load("lib/month-end-variance-wizard.ts");
+const { parseBannerMonthlyRows, compareBannerMonths, wizardTransferIssue, browseWizardSources, stagedSourceTotals } = await load("lib/month-end-variance-wizard.ts");
 const november = "2026-11-01";
 const headers = ["FUND_CODE_TITLE","ORGN_CODE_TITLE","ACCOUNT_CODE_TITLE","PROG_CODE_TITLE","ACTV_CODE_TITLE","NOVEMBER_ADOPT_BUD","NOVEMBER_ACTV"];
 const bannerData = [
@@ -58,6 +58,40 @@ test("two sources may fund a matched target, but mismatch, insufficient funds an
   assert.match(wizardTransferIssue([{...target,targetId:"costumes"}], review, sources, true), /no longer a matched/);
   assert.match(wizardTransferIssue([{...target,narrative:""}], review, sources, true), /Add a narrative/);
   assert.match(wizardTransferIssue([target], review, [{...sources[0],available:999},sources[1]], true), /exceed the available/);
+});
+
+test("source browsing ranks nearby same-org/account months and keeps other organizations searchable", () => {
+  const target = { organizationId: "theatre", account: "11300", month: november };
+  const bucket = (id, organizationId, orgCode, account, month, available) => ({ id, organizationId, orgCode, account, month, available, enc: 0, accountName: "Scenic", label: `${orgCode} ${account} Scenic ${month.slice(0,7)}` });
+  const sameNear = bucket("nov-minus-one", "theatre", "2AC230", "11300", "2026-10-01", 1000);
+  const sameFar = bucket("nov-minus-two", "theatre", "2AC230", "11300", "2026-09-01", 2000);
+  const otherAccount = bucket("other-account", "theatre", "2AC230", "11308", "2026-10-01", 3000);
+  const otherOrg = bucket("other-org", "events", "SJ5000", "11300", "2026-12-01", 5000);
+  const sources = [otherOrg, otherAccount, sameFar, sameNear];
+  const all = { query: "", month: "", organizationId: "", sort: "recommended", showDepleted: false };
+  const browse = (filters, used = new Map(), excluded = new Set()) => browseWizardSources(sources, target, used, excluded, { ...all, ...filters });
+  assert.deepEqual(browse({}).map((row) => row.id), [sameNear.id, sameFar.id, otherAccount.id, otherOrg.id]);
+  assert.deepEqual(browse({ query: "scenic sj5000 dec 11300" }).map((row) => row.id), [otherOrg.id]);
+  assert.deepEqual(browse({ organizationId: "theatre", month: "2026-10-01", sort: "remaining" }).map((row) => row.id), [otherAccount.id, sameNear.id]);
+  assert.equal(browse({ sort: "remaining" })[0].id, otherOrg.id);
+  assert.equal(browse({}, new Map(), new Set([sameNear.id])).some((row) => row.id === sameNear.id), false);
+});
+
+test("picker spends a $1,000 source only once across multiple targets and releases edited allocations", () => {
+  const source = { id: "scenic-oct", organizationId: "theatre", orgCode: "2AC230", account: "11300", accountName: "Scenic", month: "2026-10-01", label: "Scenic October", available: 1000, enc: 14 };
+  const target = { organizationId: "theatre", account: "11300", month: november };
+  const filters = { query: "", month: "", organizationId: "", sort: "recommended", showDepleted: false };
+  const line = (amount) => ({ sourceId: source.id, amount, note: "" });
+  const first = { targetId: "nov-sc", narrative: "", lines: [line("650.01")] };
+  const second = { targetId: "dec-sc", narrative: "", lines: [line("349.99")] };
+  const browse = (transfers, filter = {}, omit) => browseWizardSources([source], target, stagedSourceTotals(transfers, omit), new Set(), { ...filters, ...filter });
+  assert.equal(browse([first])[0].remainingCents, 34999);
+  assert.equal(browse([first])[0].enc, 14);
+  assert.deepEqual(browse([first, second]), []);
+  assert.equal(browse([first, second], { showDepleted: true })[0].remainingCents, 0);
+  assert.equal(browse([first, second], {}, { targetId: first.targetId, index: 0 })[0].remainingCents, 65001);
+  assert.equal(browse([first, { ...second, lines: [line("100.00")] }])[0].remainingCents, 24999);
+  assert.equal(browse([first, { ...second, lines: [line("-100.00")] }])[0].remainingCents, 34999);
 });
 
 test("existing Finance template can carry the target narrative and split funding in separate blocks", async () => {

@@ -3,13 +3,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { formatCurrency } from "@/lib/format";
-import { wizardTransferIssue, toCents, type WizardTransfer } from "@/lib/month-end-variance-wizard";
+import { stagedAmountCents, stagedSourceTotals, wizardTransferIssue, toCents, type WizardTransfer } from "@/lib/month-end-variance-wizard";
 import { compareMonthEndReportAction, saveMonthEndWizardAction } from "./actions";
+import { MonthEndSourcePicker } from "./source-picker";
 
 type Review = Extract<Awaited<ReturnType<typeof compareMonthEndReportAction>>, { ok: true }>;
 type Export = Extract<Awaited<ReturnType<typeof saveMonthEndWizardAction>>, { ok: true }>;
 const steps = ["Compare Banner", "Build transfers", "Add narratives", "Review & export"];
-const emptyLine = { sourceId: "", amount: "", note: "" };
 const monthLabel = (month: string) => new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${month}T00:00:00Z`));
 const money = (value: number | null | undefined) => value === null || value === undefined ? "—" : formatCurrency(value);
 
@@ -28,17 +28,20 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
   const [exported, setExported] = useState<Export>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [sourceSearch, setSourceSearch] = useState("");
+  const [sourcePicker, setSourcePicker] = useState<"add" | number | null>(null);
   const [activeTarget, setActiveTarget] = useState("");
   const sourceMap = new Map(review?.sources.map((source) => [source.id, source]));
   const targetMap = new Map(review?.comparison.filter((row) => row.bucketId && !row.difference && row.shortage > 0).map((row) => [row.bucketId!, row]));
   const mismatches = review?.comparison.filter((row) => row.difference).length ?? 0;
   const chosenTargetIds = new Set(transfers.map((item) => item.targetId));
-  const sourceUsed = new Map<string, number>();
-  for (const target of transfers) for (const line of target.lines) {
-    sourceUsed.set(line.sourceId, (sourceUsed.get(line.sourceId) ?? 0) + (Number(line.amount) || 0));
-  }
   const focused = transfers.find((entry) => entry.targetId === activeTarget);
+  const focusedRow = focused ? targetMap.get(focused.targetId) : undefined;
+  const sourceUsed = stagedSourceTotals(transfers);
+  const focusedFunded = focused?.lines.reduce((sum, line) => sum + stagedAmountCents(line.amount), 0) ?? 0;
+  const focusedShortage = focusedRow ? toCents(focusedRow.shortage) : 0;
+  const replaceIndex = typeof sourcePicker === "number" ? sourcePicker : -1;
+  const replacing = focused?.lines[replaceIndex];
+  const pickerNeed = focusedShortage - focusedFunded + (replacing ? stagedAmountCents(replacing.amount) : 0);
 
   useEffect(() => {
     if (!transfers.length || exported) return;
@@ -51,6 +54,7 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
     setReview(undefined);
     setTransfers([]);
     setActiveTarget("");
+    setSourcePicker(null);
     setMessage("");
   }
   function formWithReport() {
@@ -66,7 +70,7 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
     try {
       const result = await compareMonthEndReportAction(formWithReport());
       if (!result.ok) { setReview(undefined); setMessage(result.message); return; }
-      setReview(result); setMonth(result.months[0]); setTransfers([]); setActiveTarget("");
+      setReview(result); setMonth(result.months[0]); setTransfers([]); setActiveTarget(""); setSourcePicker(null);
       setRequestId(crypto.randomUUID());
       setDifferencesOnly(false);
     } catch {
@@ -141,34 +145,57 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
         {[...targetMap.values()].filter((item) => item.month === month).map((row) => <tr key={row.key}>
           <td><input type="checkbox" aria-label={`Include ${row.account} ${monthLabel(row.month)}`} checked={chosenTargetIds.has(row.bucketId!)} onChange={(event) => {
             const id = row.bucketId!;
-            if (event.target.checked) { setTransfers((all) => [...all, { targetId: id, narrative: "", lines: [{ ...emptyLine, amount: row.shortage.toFixed(2) }] }]); setActiveTarget(id); }
-            else setTransfers((all) => all.filter((target) => target.targetId !== id));
+            if (event.target.checked) { setTransfers((all) => [...all, { targetId: id, narrative: "", lines: [] }]); setActiveTarget(id); setSourcePicker("add"); }
+            else {
+              setTransfers((all) => all.filter((target) => target.targetId !== id));
+              if (activeTarget === id) { setActiveTarget(""); setSourcePicker(null); }
+            }
           }} /></td><th scope="row">{row.account} · {row.name}</th><td>{money(row.app?.adjusted)}</td><td>{money(row.app?.posted)}</td><td>{money(row.app?.enc)}</td><td>{money(row.shortage)}</td>
         </tr>)}
       </tbody></table></div>
       {!Array.from(targetMap.values()).some((row) => row.month === month) ? <p>No matched shortages in this month.</p> : null}
       {transfers.length ? <>
-        <label>Target to fund<select value={activeTarget} onChange={(event) => { setActiveTarget(event.target.value); setSourceSearch(""); }}>
+        <label>Target to fund<select value={activeTarget} onChange={(event) => {
+          const next = transfers.find((entry) => entry.targetId === event.target.value);
+          setActiveTarget(event.target.value); setSourcePicker(next && !next.lines.length ? "add" : null);
+        }}>
           <option value="">Select a target</option>{transfers.map((target) => {
             const row = targetMap.get(target.targetId)!;
-            const funded = target.lines.reduce((sum, line) => sum + toCents(Number(line.amount) || 0), 0) / 100;
-            return <option key={target.targetId} value={target.targetId}>{monthLabel(row.month)} · {row.account} · {row.name} · {money(row.shortage - funded)} still to fund</option>;
+            const left = toCents(row.shortage) - target.lines.reduce((sum, line) => sum + stagedAmountCents(line.amount), 0);
+            return <option key={target.targetId} value={target.targetId}>{monthLabel(row.month)} · {row.account} · {row.name} · {left < 0 ? `${money(-left / 100)} overfunded` : `${money(left / 100)} still to fund`}</option>;
           })}
         </select></label>
-        {focused ? <div className="varianceDrawerSection">
-          <label>Search source accounts or months<input value={sourceSearch} onChange={(event) => setSourceSearch(event.target.value)} placeholder="Organization, account or YYYY-MM" /></label>
-          {focused.lines.map((line, index) => <div className="bannerFileGrid" key={index}>
-            <label>Source {index + 1}<select value={line.sourceId} onChange={(event) => editTarget(focused.targetId, (target) => ({ ...target, lines: target.lines.map((entry, i) => i === index ? { ...entry, sourceId: event.target.value } : entry) }))}>
-              <option value="">Choose a source</option>{review.sources.filter((source) => source.id === line.sourceId ||
-                (!chosenTargetIds.has(source.id) && source.label.toLowerCase().includes(sourceSearch.trim().toLowerCase()))).map((source) => {
-                const remaining = source.available - (sourceUsed.get(source.id) ?? 0) + (source.id === line.sourceId ? Number(line.amount) || 0 : 0);
-                return <option key={source.id} value={source.id}>{source.label} · {money(remaining)} available · {money(source.enc)} open ENC</option>;
-              })}
-            </select></label>
-            <label>Transfer amount<input type="number" min="0.01" step="0.01" value={line.amount} onChange={(event) => editTarget(focused.targetId, (target) => ({ ...target, lines: target.lines.map((entry, i) => i === index ? { ...entry, amount: event.target.value } : entry) }))} /></label>
-            <button type="button" className="tinyButton" onClick={() => editTarget(focused.targetId, (target) => ({ ...target, lines: target.lines.filter((_, i) => i !== index) }))}>Remove source {index + 1}</button>
-          </div>)}
-          <button type="button" className="tinyButton" onClick={() => editTarget(focused.targetId, (target) => ({ ...target, lines: [...target.lines, { ...emptyLine }] }))}>Add another source</button>
+        {focused && focusedRow ? <div className="varianceDrawerSection">
+          <p><strong>{money(focusedFunded / 100)} of {money(focusedShortage / 100)} allocated</strong>{focusedFunded > focusedShortage ? ` · ${money((focusedFunded - focusedShortage) / 100)} overfunded` : ""}</p>
+          {focused.lines.length ? <div className="tableWrap"><table><thead><tr><th scope="col">Selected source</th><th scope="col">Transfer amount</th><th scope="col">Source balance after allocations</th><th scope="col">Actions</th></tr></thead><tbody>
+            {focused.lines.map((line, index) => {
+              const source = sourceMap.get(line.sourceId);
+              const remaining = source ? toCents(source.available) - (sourceUsed.get(source.id) ?? 0) : 0;
+              const over = remaining < 0;
+              return <tr key={line.sourceId}><th scope="row">{source?.label}</th>
+                <td><input aria-label={`Transfer amount from ${source?.label ?? `source ${index + 1}`}`} aria-invalid={over || undefined} type="number" min="0.01" step="0.01" value={line.amount}
+                  onChange={(event) => editTarget(focused.targetId, (target) => ({ ...target, lines: target.lines.map((entry, i) => i === index ? { ...entry, amount: event.target.value } : entry) }))} /></td>
+                <td>{over ? <span className="errorNote">{money(-remaining / 100)} over available</span> : money(remaining / 100)}</td>
+                <td><div className="buttonCluster"><button type="button" className="tinyButton" onClick={() => setSourcePicker(index)}>Change</button>
+                  <button type="button" className="tinyButton" onClick={() => {
+                    setSourcePicker(null);
+                    editTarget(focused.targetId, (target) => ({ ...target, lines: target.lines.filter((_, i) => i !== index) }));
+                  }}>Remove</button></div></td>
+              </tr>;
+            })}
+          </tbody></table></div> : null}
+          <button type="button" className="tinyButton" disabled={focused.lines.length >= 20 || sourcePicker === "add"}
+            onClick={() => setSourcePicker("add")}>{focused.lines.length ? "Add another source" : "Find a funding source"}</button>
+          {sourcePicker !== null ? <MonthEndSourcePicker key={`${focused.targetId}:${sourcePicker}`} sources={review.sources}
+            target={{ organizationId: organization, account: focusedRow.account, month: focusedRow.month }}
+            used={replacing ? stagedSourceTotals(transfers, { targetId: focused.targetId, index: replaceIndex }) : sourceUsed}
+            excluded={new Set([...chosenTargetIds, ...focused.lines.filter((_, i) => i !== replaceIndex).map((line) => line.sourceId)])}
+            remainingNeed={pickerNeed} onClose={() => setSourcePicker(null)} onChoose={(source, cents) => {
+              if (cents <= 0) return;
+              const line = { sourceId: source.id, amount: (cents / 100).toFixed(2), note: replacing?.sourceId === source.id ? replacing.note : "" };
+              editTarget(focused.targetId, (target) => ({ ...target, lines: replacing ? target.lines.map((entry, i) => i === replaceIndex ? line : entry) : [...target.lines, line] }));
+              setSourcePicker(cents < pickerNeed && focused.lines.length + (replacing ? 0 : 1) < 20 ? "add" : null);
+            }} /> : null}
         </div> : null}
       </> : null}
       <div className="buttonCluster"><button type="button" className="tinyButton" onClick={() => go(0)}>Back</button><button type="button" className="buttonLink buttonPrimary" onClick={() => go(2)}>Continue to narratives</button></div>

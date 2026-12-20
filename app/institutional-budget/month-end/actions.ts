@@ -6,7 +6,7 @@ import { getAccessContext } from "@/lib/access";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { ensureOrganizationPmOrAdminAccess } from "@/app/procurement/actions/_shared";
 import { getErrorMessage } from "@/lib/action-helpers";
-import { compareBannerMonths, parseBannerMonthlyRows, wizardMonthStarts, wizardTransferIssue, type AppMonthRow, type WizardSource, type WizardTransfer } from "@/lib/month-end-variance-wizard";
+import { compareBannerMonths, parseBannerMonthlyRows, wizardMonthStarts, wizardTransferIssue, type AppMonthRow, type WizardSourceBucket, type WizardTransfer } from "@/lib/month-end-variance-wizard";
 import { z } from "zod";
 
 const uuid = z.string().uuid();
@@ -43,7 +43,7 @@ async function reviewReport(form: FormData) {
   if (matrix.length > 10_000) throw new Error("Use a Banner export with fewer than 10,000 rows.");
   const banner = parseBannerMonthlyRows(matrix, org.data.org_code, months);
   const app: AppMonthRow[] = [];
-  const sources: WizardSource[] = [];
+  const sources: WizardSourceBucket[] = [];
   const getPage = async (source: boolean, offset: number) => {
     // Build a fresh query: Supabase builders are mutable.
     let query = supabase.from("v_monthly_variance_budget").select("account_code,account_name,month_start,budget_plan_month_id,monthly_allocation,adjusted_budget,posted_actual_amount,open_enc_amount,projected_available_amount,org_code,organization_id")
@@ -60,6 +60,7 @@ async function reviewReport(form: FormData) {
       for (const row of rows) {
         if (source) {
           if (row.budget_plan_month_id) sources.push({ id: row.budget_plan_month_id, label: `${row.org_code} / ${row.account_code} · ${row.account_name} · ${row.month_start.slice(0, 7)}`,
+            organizationId: row.organization_id, orgCode: row.org_code, account: row.account_code, accountName: row.account_name, month: row.month_start,
             available: Number(row.projected_available_amount), enc: Number(row.open_enc_amount) });
         } else app.push({
           account: row.account_code, name: row.account_name, month: row.month_start, bucketId: row.budget_plan_month_id,

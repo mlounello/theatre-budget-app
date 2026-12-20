@@ -17,8 +17,50 @@ export type MonthComparison = {
   difference: string | null; shortage: number;
 };
 export type WizardSource = { id: string; label: string; available: number; enc: number };
+export type WizardSourceBucket = WizardSource & { organizationId: string; orgCode: string; account: string; accountName: string; month: string };
 export type WizardTransfer = { targetId: string; narrative: string; lines: { sourceId: string; amount: string; note: string }[] };
 export const toCents = (amount: number) => Math.round(amount * 100);
+
+export function stagedAmountCents(amount: string) {
+  const cents = toCents(Number(amount));
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : 0;
+}
+
+export function stagedSourceTotals(transfers: WizardTransfer[], omit?: { targetId: string; index: number }) {
+  const used = new Map<string, number>();
+  for (const target of transfers) target.lines.forEach((line, index) => {
+    if (!line.sourceId || (omit?.targetId === target.targetId && omit.index === index)) return;
+    used.set(line.sourceId, (used.get(line.sourceId) ?? 0) + stagedAmountCents(line.amount));
+  });
+  return used;
+}
+
+export type WizardSourceSort = "recommended" | "remaining" | "month" | "account";
+
+export function browseWizardSources(sources: WizardSourceBucket[], target: { organizationId: string; account: string; month: string },
+  used: Map<string, number>, excluded: Set<string>, filters: { query: string; organizationId: string; month: string; sort: WizardSourceSort; showDepleted: boolean }) {
+  const terms = filters.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const monthNumber = (month: string) => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7));
+  return sources.filter((source) => {
+    if (excluded.has(source.id) || (filters.organizationId && source.organizationId !== filters.organizationId) || (filters.month && source.month !== filters.month)) return false;
+    const label = `${source.label} ${bannerMonths[(Number(source.month.slice(5, 7)) + 6) % 12] ?? ""}`.toLowerCase();
+    return terms.every((term) => label.includes(term));
+  }).map((source) => {
+    const stagedCents = used.get(source.id) ?? 0;
+    const sameOrg = source.organizationId === target.organizationId;
+    const sameAccount = source.account === target.account;
+    const rank = sameOrg && sameAccount && source.month !== target.month ? 0 : sameOrg ? 1 : sameAccount ? 2 : 3;
+    return { ...source, rank, stagedCents, remainingCents: toCents(source.available) - stagedCents };
+  }).filter((row) => filters.showDepleted || row.remainingCents > 0).sort((a, b) => {
+    if ((a.remainingCents > 0) !== (b.remainingCents > 0)) return a.remainingCents > 0 ? -1 : 1;
+    const remaining = b.remainingCents - a.remainingCents;
+    const month = a.month.localeCompare(b.month);
+    const account = a.account.localeCompare(b.account) || a.orgCode.localeCompare(b.orgCode);
+    const nearby = Math.abs(monthNumber(a.month) - monthNumber(target.month)) - Math.abs(monthNumber(b.month) - monthNumber(target.month));
+    const order = filters.sort === "remaining" ? remaining : filters.sort === "month" ? month || account : filters.sort === "account" ? account || month : a.rank - b.rank || nearby || remaining;
+    return order || account || month || a.id.localeCompare(b.id);
+  });
+}
 
 export function wizardMonthStarts(startDate: string) {
   const [year, month] = startDate.split("-").map(Number);
