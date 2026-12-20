@@ -6,7 +6,7 @@ import { getAccessContext } from "@/lib/access";
 import { getContractsData } from "@/lib/db/contracts";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { emptyState, getErrorMessage } from "@/lib/action-helpers";
-import { hiringReissueCandidates, readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
+import { applyHiringPostingEvidence, hiringReissueCandidates, prepareHiringReissue, readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
 import { updateUnionContributionStatusAction } from "./payments";
 
 const cents = (value: number | string | null) => Math.round(Number(value ?? 0) * 100);
@@ -29,7 +29,7 @@ async function readReview(form: FormData) {
   if (!year?.startDate || !year.endDate || !organization || !account || (throughMonth && (throughMonth < year.startDate.slice(0, 7) || throughMonth > year.endDate.slice(0,7)))) {
     throw new Error("Select an accessible fiscal year, expense account, and organization. If you choose a cutoff, it must be in the fiscal year.");
   }
-  const { lines, invalidRows } = readHiringArgosYtd(await file.text(), { fiscalYear: year.name, organization: organization.orgCode, account: account.code, throughMonth });
+  const { lines, invalidRows } = readHiringArgosYtd(await file.text(), { fiscalYear: year.name, organization: organization.orgCode, account: account.code });
 
   const linked = new Map<string, { status: string; posted_date: string | null; posted_amount: number | string | null; encumbered_amount: number | string | null }>();
   for (let offset = 0; ; offset += 500) {
@@ -55,13 +55,16 @@ async function readReview(form: FormData) {
       names: isInstallment ? [contract.contractorName] : [row.fundName, contract.contractorName], vendor: isInstallment ? contract.contractorEmployeeId : row.vendorNumber,
       scheduledOn: row.dueDate, cents: cents(isInstallment ? row.installmentAmount : row.amount),
       status: terminated && isInstallment && row.status === "cancelled" ? "planned" : terminated && !isInstallment ? "cancelled" : row.status,
-      terminated, history: isInstallment ? row.bannerHistory?.map((entry) => ({ kind: entry.kind, date: entry.date, document: entry.document, cents: cents(entry.amount) })) : undefined,
+      terminated, history: isInstallment ? row.bannerHistory?.map(({ amount, ...entry }) => ({ ...entry, cents: cents(amount) })) : undefined,
       bannerDate: row.bannerPostedOn, bannerDocument: row.bannerDocumentNumber,
       postedDate: purchase.status === "posted" ? purchase.posted_date : null, postedCents: purchase.status === "posted" ? cents(purchase.posted_amount) : 0,
       encCents: purchase.status === "encumbered" ? cents(purchase.encumbered_amount) : 0, payroll });
   }
-  const reviewed = reviewHiringBannerLines(lines, payments).sort((a, b) => b.date.localeCompare(a.date) || a.row - b.row);
-  const months = summarizeHiringBannerMonths(lines, payments, throughMonth);
+  const enriched = applyHiringPostingEvidence(lines,payments);
+  const reviewed = reviewHiringBannerLines(enriched, payments)
+    .filter((row) => !throughMonth || (row.postingDate ?? row.date).slice(0,7) <= throughMonth)
+    .sort((a, b) => (b.postingDate ?? b.date).localeCompare(a.postingDate ?? a.date) || a.row - b.row);
+  const months = summarizeHiringBannerMonths(enriched, payments, throughMonth);
   return { supabase, fiscalYearId, organizationId, accountId, review: { rows: reviewed, payments: payments.map(({ key, kind, id, label, scheduledOn, status, bannerDate, bannerDocument, postedDate, postedCents, history, cents, payroll, terminated }) => (
     { key, kind, id, label, scheduledOn, status, bannerDate, bannerDocument, postedDate, postedCents, history, cents, payroll, terminated }
   )), invalidRows, months, throughMonth,
@@ -81,14 +84,18 @@ export async function recordHiringBannerYtdMatch(form: FormData) {
     const key = String(form.get("paymentKey") ?? "");
     const payment = review.payments.find((item) => item.key === key);
     const groupRows = form.getAll("groupRow").map(Number);
+    const override = form.get("activityDateRow");
+    const activityDateRow = override === null ? undefined : z.coerce.number().int().positive().parse(override);
     const group = groupRows.map((id) => review.rows.find((row) => row.row === id)).filter((row) => row !== undefined);
-    const eligibleGroup = groupRows.length === 3 && hiringReissueCandidates(group, review.rows, review.payments).some((candidate) => candidate.key === key);
-    if (!payment || (groupRows.length ? !eligibleGroup : !line?.choiceKeys.includes(key))) throw new Error("This match is no longer available. Compare the report again.");
+    const eligibleGroup = groupRows.length === 3 && hiringReissueCandidates(group, review.rows, review.payments, activityDateRow, review.throughMonth).some((candidate) => candidate.key === key);
+    if (!payment || (groupRows.length ? !eligibleGroup : activityDateRow !== undefined || !line?.choiceKeys.includes(key))) throw new Error("This match is no longer available. Compare the report again.");
     if (payment.kind === "installment") {
-      const entries = groupRows.length ? group.sort((a,b) => a.date.localeCompare(b.date) || a.row - b.row) : [line!];
-      const { error } = await supabase.rpc("record_hiring_banner_installment_history", {
+      const entries = groupRows.length ? prepareHiringReissue(group,review.rows,activityDateRow,review.throughMonth).lines : [{ ...line!, postingDate: line!.date }];
+      entries.sort((a,b) => a.postingDate.localeCompare(b.postingDate) || a.row - b.row);
+      const { error } = await supabase.rpc("record_hiring_banner_installment_with_evidence", {
         p_installment_id: payment.id, p_fiscal_year_id: fiscalYearId, p_organization_id: organizationId, p_account_code_id: accountId,
-        p_lines: entries.map((row) => ({ document: row.document, posting_date: row.date, amount: row.cents / 100 }))
+        p_lines: entries.map((row) => ({ document: row.document, posting_date: row.postingDate, amount: row.cents / 100,
+          transaction_date: row.date, activity_date: row.activityDate ?? null }))
       });
       if (error) throw new Error(error.message);
       for (const path of ["/contracts", "/", "/overview", "/institutional-budget", "/institutional-budget/month-end", "/variance"]) revalidatePath(path);

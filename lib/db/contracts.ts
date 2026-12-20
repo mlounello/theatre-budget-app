@@ -109,7 +109,7 @@ export type ContractInstallmentRow = {
   checkPaidOn: string | null;
   bannerPostedOn: string | null;
   bannerDocumentNumber: string | null;
-  bannerHistory?: { kind: string; date: string; document: string; amount: number }[];
+  bannerHistory?: { kind: string; date: string; document: string; amount: number; transactionDate: string | null; activityDate: string | null }[];
   automationStatus: CheckRequestAutomationStatus;
   automationSentAt: string | null;
   automationLastError: string | null;
@@ -342,12 +342,13 @@ export async function getContractsData(): Promise<{
   const installmentIds = installments.map((row) => row.id);
   for (let index = 0; index < installmentIds.length; index += 150) {
     const { data: history, error: historyError } = await supabase.from("hiring_banner_installment_history")
-      .select("installment_id,posting_kind,posting_date,document_number,amount")
+      .select("installment_id,posting_kind,posting_date,document_number,amount,banner_transaction_date,banner_activity_date")
       .in("installment_id", installmentIds.slice(index, index + 150)).order("posting_date").order("posting_kind");
     if (historyError) throw historyError;
     for (const row of history ?? []) {
       const entries = historyByInstallment.get(row.installment_id) ?? [];
-      entries.push({ kind: row.posting_kind, date: row.posting_date, document: row.document_number, amount: Number(row.amount) });
+      entries.push({ kind: row.posting_kind, date: row.posting_date, document: row.document_number, amount: Number(row.amount),
+        transactionDate: row.banner_transaction_date, activityDate: row.banner_activity_date });
       historyByInstallment.set(row.installment_id, entries);
     }
   }
