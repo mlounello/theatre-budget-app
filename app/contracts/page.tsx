@@ -14,6 +14,7 @@ import { resolveRequestedFiscalYearId } from "@/lib/fiscal-year-context";
 import { contractCalendarFeedToken } from "@/lib/contract-calendar";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { HiringBannerReconciliation } from "@/app/contracts/hiring-banner-reconciliation";
 
 function workflowLabel(value: string, engagementType = "independent_contractor"): string {
   if (value === "cancelled") return "Canceled";
@@ -123,6 +124,7 @@ export default async function ContractsPage({
     await getContractsData();
   const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const selectedFiscalYearId = resolveRequestedFiscalYearId(fiscalYearOptions, resolvedSearchParams?.fiscalYearId);
+  const selectedFiscalYear = fiscalYearOptions.find((year) => year.id === selectedFiscalYearId);
   const fiscalYearContracts = selectedFiscalYearId
     ? contracts.filter((contract) => contract.fiscalYearId === selectedFiscalYearId)
     : contracts;
@@ -272,6 +274,10 @@ export default async function ContractsPage({
               </p>
               <p className="helperText">Match each Banner YTD line by choosing the paid status and entering Banner’s posting date and amount. Payroll does not create open ENC. A payment marked paid before this feature may still need its Banner date confirmed.</p>
             </div>
+            {canManageContracts && !access.isImpersonating && selectedFiscalYear?.startDate ? <HiringBannerReconciliation key={selectedFiscalYear.id}
+              fiscalYearId={selectedFiscalYear.id} startDate={selectedFiscalYear.startDate}
+              organizations={organizationOptions.filter((org) => !org.fiscalYearId || org.fiscalYearId === selectedFiscalYear.id)}
+              accounts={accountCodeOptions.filter((account) => !account.isRevenue)} /> : null}
           </div>
           {canManageContracts && bulkCheckRequestItems.length > 0 ? (
             <BulkCheckRequestExport items={bulkCheckRequestItems} />
@@ -294,8 +300,8 @@ export default async function ContractsPage({
                     <StatusPill tone={installmentTone(installment.status)}>{installmentLabel(installment.status, installment.paymentChannel)}</StatusPill>
                     <div className="contractCheckActions">
                       {canManageContracts && contract.engagementStatus !== "terminated" ? <ContractInstallmentControl installment={installment} /> : null}
-                      {canManageContracts && contract.engagementStatus !== "terminated" && installment.paymentChannel !== "payroll" ? <CheckRequestAutomationControl kind="installment" itemId={installment.id} status={installment.automationStatus} sentAt={installment.automationSentAt} error={installment.automationLastError} /> : null}
-                      {canManageContracts && contract.engagementStatus !== "terminated" && installment.paymentChannel !== "payroll" ? <InstallmentCheckRequestActions installment={installment} foapalOptions={foapalOptions} /> : null}
+                      {canManageContracts && contract.engagementStatus !== "terminated" && installment.paymentChannel !== "payroll" && installment.status !== "check_paid" && installment.status !== "cancelled" ? <CheckRequestAutomationControl kind="installment" itemId={installment.id} status={installment.automationStatus} sentAt={installment.automationSentAt} error={installment.automationLastError} /> : null}
+                      {canManageContracts && contract.engagementStatus !== "terminated" && installment.paymentChannel !== "payroll" && installment.status !== "check_paid" && installment.status !== "cancelled" ? <InstallmentCheckRequestActions installment={installment} foapalOptions={foapalOptions} /> : null}
                       {installment.paymentChannel !== "payroll" ? <a className="tinyButton" href={`/contracts/${contract.id}/installments/${installment.id}/check-request`}>PDF</a> : null}
                       <a className="tinyButton" href={`/contracts?fiscalYearId=${encodeURIComponent(selectedFiscalYearId)}&hiring_view=payments&ct_edit=${encodeURIComponent(contract.id)}`}>Open Hire</a>
                     </div>
@@ -322,7 +328,7 @@ export default async function ContractsPage({
                     <StatusPill tone={installmentTone(contribution.status)}>{installmentLabel(contribution.status)}</StatusPill>
                     <div className="contractCheckActions">
                       {canManageContracts && contract.engagementStatus !== "terminated" ? <UnionContributionStatusControl contribution={contribution} /> : null}
-                      {canManageContracts && contract.engagementStatus !== "terminated" ? <CheckRequestAutomationControl kind="union" itemId={contribution.id} status={contribution.automationStatus} sentAt={contribution.automationSentAt} error={contribution.automationLastError} /> : null}
+                      {canManageContracts && contract.engagementStatus !== "terminated" && contribution.status !== "check_paid" && contribution.status !== "cancelled" ? <CheckRequestAutomationControl kind="union" itemId={contribution.id} status={contribution.automationStatus} sentAt={contribution.automationSentAt} error={contribution.automationLastError} /> : null}
                       <a className="tinyButton" href={`/contracts/${contract.id}/union-contributions/${contribution.id}/check-request`}>Separate PDF</a>
                       <a className="tinyButton" href={`/contracts?fiscalYearId=${encodeURIComponent(selectedFiscalYearId)}&hiring_view=payments&ct_edit=${encodeURIComponent(contract.id)}`}>Open Hire</a>
                     </div>

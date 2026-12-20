@@ -3151,9 +3151,8 @@ th {
 }
 
 .hiringBannerPostingFields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  display: grid;
+  gap: 0.7rem;
   min-width: 0;
   border: 0;
   padding: 0;
@@ -3162,8 +3161,19 @@ th {
 .hiringBannerPostingFields label {
   display: grid;
   gap: 0.2rem;
-  flex: 1 1 9rem;
 }
+
+.hiringPaymentStatusForm > button { justify-self: start; }
+
+.hiringBannerMatchChoice {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 12rem;
+}
+
+.hiringBannerMatchChoice select { display: block; width: 100%; min-width: 0; }
+.hiringBannerMatchChoice button { justify-self: start; }
+.hiringBannerReviewTable th, .hiringBannerReviewTable td { vertical-align: top; }
 
 .contractCheckActions .checkRequestInlineForm {
   position: absolute;

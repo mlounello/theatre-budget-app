@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import test from "node:test";
+import ts from "typescript";
+
+const require = createRequire(import.meta.url);
+async function load(name, resolve = require) {
+  const source = await readFile(new URL(`../lib/${name}.ts`, import.meta.url), "utf8");
+  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const exports = {};
+  new Function("require", "exports", outputText)(resolve, exports);
+  return exports;
+}
+const csvParser = await load("banner-reconciliation-files");
+const { readHiringArgosYtd, reviewHiringBannerLines } = await load("hiring-banner-review", (name) => name === "./banner-reconciliation-files" ? csvParser : require(name));
+const header = "FISCAL_YEAR,ORGN_CODE,ACCT_CODE,DOC_CODE,TRANS_AMT,DR_CR_IND,TRANS_DATE,TRANS_DESC,VENDOR_ID";
+const scope = { fiscalYear: "FY27", organization: "2AC230", account: "13100", month: "2026-11" };
+const fixture = [header,
+  '2027,2AC230,13100,J123,"1,000.00",+,11/10/2026,"Rivera, Emily",9000',
+  '27,2AC230,13100,J124,20,-,2026-11-11,Credit,9000',
+  '27,2AC230,13100,J125,5,+,2026-11-31,Invalid,',
+  '27,2AC230,13200,J126,1000,+,11/10/2026,Other account,9000',
+  '27,2AC200,13100,J127,1000,+,11/10/2026,Other org,9000',
+  '27,2AC230,13100,J128,1000,+,12/10/2026,Other month,9000',
+  '26,2AC230,13100,J129,1000,+,11/10/2025,Other fiscal year,9000'
+].join("\n");
+
+test("combined Argos detail is scoped and keeps signed credits and actual posting dates", () => {
+  const out = readHiringArgosYtd(fixture, scope);
+  assert.equal(out.invalidRows, 1);
+  assert.deepEqual(out.lines.map((r) => [r.document, r.date, r.cents, r.description]), [["J123", "2026-11-10", 100000, "Rivera, Emily"], ["J124", "2026-11-11", -2000, "Credit"]]);
+  assert.throws(() => readHiringArgosYtd(fixture, { ...scope, account: "99999" }), /No detail lines/);
+  assert.throws(() => readHiringArgosYtd("ACCOUNT_CODE,TRANS_AMT\n13100,500", scope), /YTD Detail CSV/);
+});
+
+const payment = (key, patch = {}) => ({ key, id: key, kind: "installment", label: key, names: ["Emily Rivera"], vendor: "9000", cents: 100000,
+  scheduledOn: "2026-11-10", status: "planned", postedDate: null, postedCents: 0, encCents: 0, payroll: true, bannerDate: null, bannerDocument: null, ...patch });
+
+test("suggestions need identifying evidence; tied, partial, duplicate, and already matched lines are guarded", () => {
+  const [line, credit] = readHiringArgosYtd(fixture, scope).lines;
+  const one = payment("first");
+  const other = payment("other", { vendor: "8000", names: ["Jo Example"] });
+  assert.equal(reviewHiringBannerLines([line], [one, other])[0].suggestedKey, one.key);
+  assert.equal(reviewHiringBannerLines([{ ...line, vendor: "", description: "Generic payroll journal" }], [one])[0].suggestedKey, "");
+  assert.equal(reviewHiringBannerLines([line], [one, payment("tied")])[0].suggestedKey, "");
+  assert.deepEqual(reviewHiringBannerLines([{ ...line, cents: 90000 }], [one])[0].choiceKeys, []);
+  assert.deepEqual(reviewHiringBannerLines([credit], [one])[0].choiceKeys, []);
+  assert.match(reviewHiringBannerLines([line, { ...line, row: 99 }], [one])[0].reason, /Repeated/);
+  assert.equal(reviewHiringBannerLines([line], [payment("posted", { bannerDate: line.date, bannerDocument: line.document }), other])[0].reason, "Already matched");
+});
+
+test("upload preview cannot post, and manual fields remain inside a drawer", async () => {
+  const read = (path) => readFile(new URL(`../${path}`, import.meta.url), "utf8");
+  const [actions, control, union] = await Promise.all([read("app/contracts/actions/banner-reconciliation.ts"), read("app/contracts/contract-inline-actions.tsx"), read("app/contracts/union-controls.tsx")]);
+  const preview = actions.split("export async function previewHiringBannerYtd")[1].split("export async function recordHiringBannerYtdMatch")[0];
+  assert.doesNotMatch(preview, /update.*StatusAction/);
+  assert.match(control, /<SideDrawer[\s\S]*?<BannerPostingFields[\s\S]*?<\/SideDrawer>/);
+  assert.match(union, /<SideDrawer[\s\S]*?<BannerPostingFields[\s\S]*?<\/SideDrawer>/);
+});

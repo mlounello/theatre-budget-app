@@ -5,6 +5,7 @@ import { updateUnionContributionStatusAction, updateUnionSignatureStatusAction }
 import type { ActionState } from "@/lib/action-helpers";
 import type { ContractRow, ContractUnionContributionRow } from "@/lib/db";
 import { BannerPostingFields } from "./banner-posting-fields";
+import { SideDrawer } from "@/components/ui/side-drawer";
 
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
 
@@ -30,10 +31,13 @@ export function UnionSignatureControl({ contract }: { contract: ContractRow }) {
 export function UnionContributionStatusControl({ contribution }: { contribution: ContractUnionContributionRow }) {
   const [state, action] = useActionState(updateUnionContributionStatusAction, initialState);
   const [status, setStatus] = useState(contribution.status);
+  const [open, setOpen] = useState(false);
   return (
     <>
+      <button type="button" className="tinyButton" onClick={() => { setStatus(contribution.status); setOpen(true); }}>{contribution.status === "check_paid" ? "Banner posting" : "Update payment"}</button>
+      <SideDrawer open={open} onClose={() => setOpen(false)} size="medium" title={contribution.fundName} eyebrow="Union fund payment">
       {state.message ? <span className={state.ok ? "successNote" : "errorNote"}>{state.message}</span> : null}
-      <form action={action} className="inlineEditForm">
+      <form action={action} className="uiDrawerForm hiringPaymentStatusForm">
         <input type="hidden" name="contributionId" value={contribution.id} />
         <select name="status" aria-label="Union fund payment status" value={status} onChange={(event) => setStatus(event.target.value as typeof status)}>
           <option value="planned" disabled={Boolean(contribution.bannerPostedOn)}>Not Submitted</option>
@@ -44,6 +48,7 @@ export function UnionContributionStatusControl({ contribution }: { contribution:
         {status === "check_paid" ? <BannerPostingFields postedOn={contribution.bannerPostedOn} document={contribution.bannerDocumentNumber} amount={contribution.amount} /> : null}
         <button type="submit" className="tinyButton">{status === "check_paid" ? "Record Banner posting" : "Save"}</button>
       </form>
+      </SideDrawer>
     </>
   );
 }

@@ -9,6 +9,7 @@ import { PendingButton } from "@/components/ui/pending-button";
 import { StatusSelector } from "@/components/ui/status-controls";
 import type { ContractInstallmentRow, ContractRow } from "@/lib/db";
 import { BannerPostingFields } from "./banner-posting-fields";
+import { SideDrawer } from "@/components/ui/side-drawer";
 
 const initialState: ActionState = { ok: true, message: "", timestamp: 0 };
 
@@ -56,16 +57,19 @@ export function ContractWorkflowControl({
 export function ContractInstallmentControl({ installment }: { installment: ContractInstallmentRow }) {
   const [state, formAction] = useActionState(updateContractInstallmentStatusAction, initialState);
   const [status, setStatus] = useState(installment.status);
+  const [open, setOpen] = useState(false);
   const isPayroll = installment.paymentChannel === "payroll";
 
   return (
     <>
+      <button type="button" className="tinyButton" onClick={() => { setStatus(installment.status); setOpen(true); }}>{installment.status === "check_paid" ? "Banner posting" : "Update payment"}</button>
+      <SideDrawer open={open} onClose={() => setOpen(false)} size="medium" title={isPayroll ? `Paycheck ${installment.installmentNumber}` : `Payment ${installment.installmentNumber}`} eyebrow="Hiring & Payments">
       {state.message ? (
         <ActionNotice tone={state.ok ? "success" : "error"} key={state.timestamp}>
           {state.message}
         </ActionNotice>
       ) : null}
-      <form action={formAction} className="inlineEditForm">
+      <form action={formAction} className="uiDrawerForm hiringPaymentStatusForm">
         <input type="hidden" name="installmentId" value={installment.id} />
         <StatusSelector label={isPayroll ? "Paycheck status" : "Payment status"}>
           <select
@@ -84,6 +88,7 @@ export function ContractInstallmentControl({ installment }: { installment: Contr
           {status === "check_paid" ? "Record Banner posting" : "Save"}
         </PendingButton>
       </form>
+      </SideDrawer>
     </>
   );
 }
