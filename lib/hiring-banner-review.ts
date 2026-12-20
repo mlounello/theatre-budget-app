@@ -19,7 +19,7 @@ function dateValue(raw: string) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0,10) === date ? date : "";
 }
 
-export function readHiringArgosYtd(text: string, scope: { fiscalYear: string; organization: string; account: string; month: string }) {
+export function readHiringArgosYtd(text: string, scope: { fiscalYear: string; organization: string; account: string; throughMonth?: string }) {
   const [header, ...rows] = parseCsv(text);
   const columns = (header ?? []).map((cell) => cell.replace(/^\uFEFF/, "").trim().toUpperCase());
   const required = ["FISCAL_YEAR", "ORGN_CODE", "ACCT_CODE", "DOC_CODE", "TRANS_AMT", "TRANS_DATE"];
@@ -34,11 +34,11 @@ export function readHiringArgosYtd(text: string, scope: { fiscalYear: string; or
     const get = (key: string) => row[columns.indexOf(key)]?.trim() ?? "";
     if (get("ORGN_CODE").toUpperCase() !== scope.organization || get("ACCT_CODE").toUpperCase() !== scope.account || yearKey(get("FISCAL_YEAR")) !== fy) continue;
     const document = get("DOC_CODE").toUpperCase();
-    if (!document) continue;
+    if (!document && !get("TRANS_DATE") && !get("TRANS_AMT")) continue;
     scopeRows++;
     const date = dateValue(get("TRANS_DATE"));
     if (!date) { invalidRows++; continue; }
-    if (date.slice(0,7) !== scope.month) continue;
+    if (scope.throughMonth && date.slice(0,7) > scope.throughMonth) continue;
     const raw = get("TRANS_AMT").replace(/[$,\s]/g, "").replace(/^\((.+)\)$/, "-$1");
     if (!/^[+-]?\d+(\.\d+)?$/.test(raw) || !Number.isSafeInteger(Math.round(Number(raw) * 100))) { invalidRows++; continue; }
     const unsigned = Math.round(Number(raw) * 100);
@@ -50,6 +50,32 @@ export function readHiringArgosYtd(text: string, scope: { fiscalYear: string; or
   return { lines: report, invalidRows };
 }
 
+export function summarizeHiringBannerMonths(lines: HiringBannerLine[], payments: HiringBannerCandidate[], throughMonth?: string) {
+  const months = new Map<string, { month: string; bannerCents: number; appCents: number; bannerRows: number; appRows: number }>();
+  function monthTotals(date: string) {
+    const month = date.slice(0, 7);
+    let total = months.get(month);
+    if (!total) {
+      total = { month, bannerCents: 0, appCents: 0, bannerRows: 0, appRows: 0 };
+      months.set(month, total);
+    }
+    return total;
+  }
+  for (const line of lines) {
+    if (throughMonth && line.date.slice(0, 7) > throughMonth) continue;
+    const month = monthTotals(line.date);
+    month.bannerCents += line.cents;
+    month.bannerRows++;
+  }
+  for (const payment of payments) {
+    if (!payment.postedDate || (throughMonth && payment.postedDate.slice(0, 7) > throughMonth)) continue;
+    const month = monthTotals(payment.postedDate);
+    month.appCents += payment.postedCents;
+    month.appRows++;
+  }
+  return [...months.values()].sort((a,b) => a.month.localeCompare(b.month));
+}
+
 export function reviewHiringBannerLines(lines: HiringBannerLine[], payments: HiringBannerCandidate[]) {
   const seen = new Map<string, number>();
   for (const line of lines) {
@@ -57,13 +83,20 @@ export function reviewHiringBannerLines(lines: HiringBannerLine[], payments: Hir
     seen.set(key, (seen.get(key) ?? 0) + 1);
   }
   const confirmed = new Set(payments.filter((p) => p.bannerDate && p.bannerDocument).map((p) => identity(p.bannerDocument!, p.bannerDate!, p.cents)));
+  const availableByAmount = new Map<number, HiringBannerCandidate[]>();
+  for (const payment of payments) {
+    if (payment.bannerDate || payment.status === "cancelled") continue;
+    const sameAmount = availableByAmount.get(payment.cents) ?? [];
+    sameAmount.push(payment);
+    availableByAmount.set(payment.cents, sameAmount);
+  }
   return lines.map((line) => {
     const key = identity(line.document, line.date, line.cents);
-    const reason = line.cents <= 0 ? "Credit or zero amount — review separately" : line.document.length > 120 ? "Document number too long — review separately"
+    const reason = line.cents <= 0 ? "Credit or zero amount — review separately" : !line.document ? "No Banner document number — review separately" : line.document.length > 120 ? "Document number too long — review separately"
       : (seen.get(key) ?? 0) > 1 ? "Repeated document, date, and amount — review separately"
       : confirmed.has(key) ? "Already matched" : null;
     const details = ` ${normalize(line.description)} `;
-    const choices = reason ? [] : payments.filter((p) => !p.bannerDate && p.status !== "cancelled" && p.cents === line.cents).map((p) => {
+    const choices = reason ? [] : (availableByAmount.get(line.cents) ?? []).map((p) => {
       const vendor = Boolean(line.vendor && p.vendor && normalize(line.vendor) === normalize(p.vendor));
       const named = p.names.some((name) => {
         const parts = normalize(name).split(" ");

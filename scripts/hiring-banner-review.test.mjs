@@ -13,9 +13,9 @@ async function load(name, resolve = require) {
   return exports;
 }
 const csvParser = await load("banner-reconciliation-files");
-const { readHiringArgosYtd, reviewHiringBannerLines } = await load("hiring-banner-review", (name) => name === "./banner-reconciliation-files" ? csvParser : require(name));
+const { readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths } = await load("hiring-banner-review", (name) => name === "./banner-reconciliation-files" ? csvParser : require(name));
 const header = "FISCAL_YEAR,ORGN_CODE,ACCT_CODE,DOC_CODE,TRANS_AMT,DR_CR_IND,TRANS_DATE,TRANS_DESC,VENDOR_ID";
-const scope = { fiscalYear: "FY27", organization: "2AC230", account: "13100", month: "2026-11" };
+const scope = { fiscalYear: "FY27", organization: "2AC230", account: "13100", throughMonth: "2026-11" };
 const fixture = [header,
   '2027,2AC230,13100,J123,"1,000.00",+,11/10/2026,"Rivera, Emily",9000',
   '27,2AC230,13100,J124,20,-,2026-11-11,Credit,9000',
@@ -36,6 +36,22 @@ test("combined Argos detail is scoped and keeps signed credits and actual postin
 
 const payment = (key, patch = {}) => ({ key, id: key, kind: "installment", label: key, names: ["Emily Rivera"], vendor: "9000", cents: 100000,
   scheduledOn: "2026-11-10", status: "planned", postedDate: null, postedCents: 0, encCents: 0, payroll: true, bannerDate: null, bannerDocument: null, ...patch });
+
+test("a YTD review includes all months by default and a cutoff includes earlier lines and app-only months", () => {
+  const report = fixture + "\n27,2AC230,13100,J130,100,+,2026-07-20,Earlier posting,\n27,2AC230,13100,,50,+,2026-10-20,Missing document,";
+  const all = readHiringArgosYtd(report, { ...scope, throughMonth: undefined });
+  const throughNovember = readHiringArgosYtd(report, scope);
+  assert.deepEqual(all.lines.map((line) => line.date), ["2026-11-10", "2026-11-11", "2026-12-10", "2026-07-20", "2026-10-20"]);
+  assert.deepEqual(throughNovember.lines.map((line) => line.date), ["2026-11-10", "2026-11-11", "2026-07-20", "2026-10-20"]);
+  assert.match(reviewHiringBannerLines(throughNovember.lines, []).find((line) => !line.document).reason, /No Banner document/);
+  const posted = [payment("app-only", { postedDate: "2026-08-03", postedCents: 12000 }), payment("posted-nov", { postedDate: "2026-11-28", postedCents: 100000 }),
+    payment("after-cutoff", { postedDate: "2026-12-24", postedCents: 100000 })];
+  const totals = summarizeHiringBannerMonths(throughNovember.lines, posted, scope.throughMonth);
+  assert.deepEqual(totals.map(({ month, bannerCents, appCents }) => [month, bannerCents, appCents]), [
+    ["2026-07", 10000, 0], ["2026-08", 0, 12000], ["2026-10", 5000, 0], ["2026-11", 98000, 100000]
+  ]);
+  assert.equal(summarizeHiringBannerMonths(all.lines, posted).at(-1).month, "2026-12");
+});
 
 test("suggestions need identifying evidence; tied, partial, duplicate, and already matched lines are guarded", () => {
   const [line, credit] = readHiringArgosYtd(fixture, scope).lines;

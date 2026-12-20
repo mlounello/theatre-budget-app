@@ -10,6 +10,8 @@ import { previewHiringBannerYtd, recordHiringBannerYtdMatch } from "./actions/ba
 type Review = Extract<Awaited<ReturnType<typeof previewHiringBannerYtd>>, { ok: true }>["review"];
 const dollars = (value: number) => formatCurrency(value / 100);
 const pageSize = 10;
+const monthFormatter = new Intl.DateTimeFormat("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+const monthLabel = (value: string) => monthFormatter.format(new Date(`${value}-01T00:00:00Z`));
 
 export function HiringBannerReconciliation({ fiscalYearId, startDate, organizations, accounts }: {
   fiscalYearId: string; startDate: string; organizations: { id: string; label: string }[]; accounts: { id: string; label: string }[];
@@ -17,22 +19,24 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
   const [open, setOpen] = useState(false);
   const [organization, setOrganization] = useState(organizations.length === 1 ? organizations[0].id : "");
   const [account, setAccount] = useState("");
-  const [month, setMonth] = useState("");
+  const [throughMonth, setThroughMonth] = useState("");
   const [file, setFile] = useState<File>();
   const [review, setReview] = useState<Review>();
   const [choices, setChoices] = useState<Record<number,string>>({});
-  const [filter, setFilter] = useState("review");
+  const [filter, setFilter] = useState("all");
+  const [reviewMonth, setReviewMonth] = useState("");
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string }>();
   const payment = new Map(review?.payments.map((row) => [row.key, row]));
-  const filtered = review?.rows.filter((row) => filter === "all" || (filter === "review" && row.reason !== "Already matched") || (filter === "matched" && row.reason === "Already matched")) ?? [];
+  const filtered = review?.rows.filter((row) => (!reviewMonth || row.date.slice(0,7) === reviewMonth) &&
+    (filter === "all" || (filter === "review" && row.reason !== "Already matched") || (filter === "matched" && row.reason === "Already matched"))) ?? [];
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
 
-  function clearComparison() { setReview(undefined); setChoices({}); setPage(0); setNotice(undefined); }
+  function clearComparison() { setReview(undefined); setChoices({}); setPage(0); setReviewMonth(""); setNotice(undefined); }
   function payload() {
     const form = new FormData();
-    form.set("fiscalYearId", fiscalYearId); form.set("organizationId", organization); form.set("accountId", account); form.set("month", month);
+    form.set("fiscalYearId", fiscalYearId); form.set("organizationId", organization); form.set("accountId", account); form.set("throughMonth", throughMonth);
     if (file) form.set("report", file);
     return form;
   }
@@ -62,7 +66,7 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
   return <>
     <button type="button" className="buttonLink buttonPrimary" onClick={() => setOpen(true)}>Reconcile Banner YTD</button>
     <SideDrawer open={open} onClose={() => { if (!busy) setOpen(false); }} title="Reconcile Banner YTD" eyebrow="Hiring & Payments"
-      description="Upload an Argos YTD Detail CSV, for one account or a whole organization. Compare one month and account at a time. A comparison never records or sends a payment.">
+      description="Upload an Argos YTD Detail CSV for one account or a whole organization. Review all months for the selected account at once. A comparison never records or sends a payment.">
       <div className="inlineFilters">
         <label>Organization<select value={organization} disabled={busy} onChange={(event) => { clearComparison(); setOrganization(event.target.value); }}>
           <option value="">Choose organization</option>{organizations.map((row) => <option value={row.id} key={row.id}>{row.label}</option>)}
@@ -70,21 +74,32 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
         <label>Expense account<select value={account} disabled={busy} onChange={(event) => { clearComparison(); setAccount(event.target.value); }}>
           <option value="">Choose account</option>{accounts.map((row) => <option value={row.id} key={row.id}>{row.label}</option>)}
         </select></label>
-        <label>Posting month<select value={month} disabled={busy} onChange={(event) => { clearComparison(); setMonth(event.target.value); }}>
-          <option value="">Choose month</option>{wizardMonthStarts(startDate).map((row) => <option value={row.slice(0,7)} key={row}>{row.slice(0,7)}</option>)}
+        <label>Include through<select value={throughMonth} disabled={busy} onChange={(event) => { clearComparison(); setThroughMonth(event.target.value); }}>
+          <option value="">All months</option>{wizardMonthStarts(startDate).map((row) => <option value={row.slice(0,7)} key={row}>{monthLabel(row.slice(0,7))} (and earlier)</option>)}
         </select></label>
         <label>Argos YTD Detail CSV<input type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => { clearComparison(); setFile(event.target.files?.[0]); }} /></label>
       </div>
-      <div className="buttonCluster"><button type="button" className="buttonLink buttonPrimary" onClick={() => void compare()} disabled={busy || !file || !organization || !account || !month}>{busy ? "Working…" : "Compare YTD"}</button>{file ? <small>{file.name}</small> : null}</div>
+      <div className="buttonCluster"><button type="button" className="buttonLink buttonPrimary" onClick={() => void compare()} disabled={busy || !file || !organization || !account}>{busy ? "Working…" : "Compare YTD"}</button>{file ? <small>{file.name}</small> : null}</div>
       {notice ? <ActionNotice tone={notice.ok ? "success" : "error"}>{notice.message}</ActionNotice> : null}
       {review ? <>
-        <h3>Monthly comparison</h3>
-        <p>Banner YTD activity for the month: <strong>{dollars(review.bannerCents)}</strong> · App hiring posted: <strong>{dollars(review.appCents)}</strong> · Difference (Banner − app): <strong>{dollars(review.bannerCents - review.appCents)}</strong></p>
+        <h3>YTD comparison{review.throughMonth ? ` through ${monthLabel(review.throughMonth)}` : " · All months"}</h3>
+        <p>Banner activity: <strong>{dollars(review.bannerCents)}</strong> · App hiring posted: <strong>{dollars(review.appCents)}</strong> · Difference (Banner − app): <strong>{dollars(review.bannerCents - review.appCents)}</strong></p>
         <p className="helperText">The Banner total includes all activity in the account. Purchases, credits, and payroll totals that don’t match a single payment stay in review. Payroll is not reconciled against ENC.</p>
         {review.invalidRows ? <ActionNotice tone="warning">{review.invalidRows} scoped lines had an unreadable date or amount and were excluded. Check the source before relying on these totals.</ActionNotice> : null}
-        <label>Show Banner lines<select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); }}>
-          <option value="review">Needs review</option><option value="matched">Already matched</option><option value="all">All lines</option>
-        </select></label>
+        {review.months.length ? <details><summary>Compare totals by posting month</summary><div className="tableWrap"><table>
+          <thead><tr><th scope="col">Month</th><th scope="col">Banner</th><th scope="col">App hiring posted</th><th scope="col">Difference</th></tr></thead><tbody>
+            {review.months.map((row) => <tr key={row.month}><th scope="row">{monthLabel(row.month)}</th>
+              <td>{row.bannerRows ? dollars(row.bannerCents) : "No Banner lines"}</td><td>{dollars(row.appCents)}</td><td>{dollars(row.bannerCents - row.appCents)}</td>
+            </tr>)}
+          </tbody></table></div></details> : null}
+        <div className="inlineFilters">
+          <label>Show Banner lines<select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(0); }}>
+            <option value="review">Needs review</option><option value="matched">Already matched</option><option value="all">All lines</option>
+          </select></label>
+          <label>Filter results by posting month<select value={reviewMonth} onChange={(event) => { setReviewMonth(event.target.value); setPage(0); }}>
+            <option value="">All months in this comparison</option>{review.months.map((row) => <option value={row.month} key={row.month}>{monthLabel(row.month)}</option>)}
+          </select></label>
+        </div>
         {!filtered.length ? <p>No Banner lines in this view.</p> : <div className="tableWrap hiringBannerReviewTable"><table>
           <thead><tr><th scope="col">Banner detail</th><th scope="col">Amount</th><th scope="col">Hiring payment</th></tr></thead><tbody>
           {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((row) => {
@@ -102,8 +117,11 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
           </tbody></table></div>}
         {filtered.length > pageSize ? <div className="buttonCluster" aria-label="Banner review pages"><button type="button" className="tinyButton" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><span>{currentPage + 1} / {Math.ceil(filtered.length / pageSize)}</span><button type="button" className="tinyButton" disabled={(currentPage + 1) * pageSize >= filtered.length} onClick={() => setPage(currentPage + 1)}>Next</button></div> : null}
         <details>
-          <summary>App payments already posted in this month</summary>
-          <ul>{review.payments.filter((row) => row.postedDate?.slice(0, 7) === review.month).map((row) => <li key={row.key}>{row.label} · {row.postedDate} · {dollars(row.postedCents)}{!row.bannerDate ? " · Banner not verified" : ""}</li>)}</ul>
+          <summary>App payments already posted {reviewMonth ? `in ${monthLabel(reviewMonth)}` : "in this comparison"}</summary>
+          <ul>{review.payments.filter((row) => {
+            const postedMonth = row.postedDate?.slice(0, 7);
+            return postedMonth && (!review.throughMonth || postedMonth <= review.throughMonth) && (!reviewMonth || postedMonth === reviewMonth);
+          }).map((row) => <li key={row.key}>{row.label} · {row.postedDate} · {dollars(row.postedCents)}{!row.bannerDate ? " · Banner not verified" : ""}</li>)}</ul>
         </details>
       </> : null}
     </SideDrawer>

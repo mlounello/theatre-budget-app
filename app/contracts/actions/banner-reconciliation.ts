@@ -5,7 +5,7 @@ import { getAccessContext } from "@/lib/access";
 import { getContractsData } from "@/lib/db/contracts";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { emptyState, getErrorMessage } from "@/lib/action-helpers";
-import { readHiringArgosYtd, reviewHiringBannerLines, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
+import { readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
 import { updateContractInstallmentStatusAction, updateUnionContributionStatusAction } from "./payments";
 
 const cents = (value: number | string | null) => Math.round(Number(value ?? 0) * 100);
@@ -17,7 +17,7 @@ async function readReview(form: FormData) {
   const fiscalYearId = uuid.parse(form.get("fiscalYearId"));
   const organizationId = uuid.parse(form.get("organizationId"));
   const accountId = uuid.parse(form.get("accountId"));
-  const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).parse(form.get("month"));
+  const throughMonth = z.union([z.literal(""), z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/)]).parse(form.get("throughMonth") ?? "");
   const file = form.get("report");
   if (!(file instanceof File) || !file.size || file.size > 5_000_000 || !/\.csv$/i.test(file.name)) throw new Error("Choose an Argos YTD Detail CSV under 5 MB.");
   const supabase = await getSupabaseServerClient();
@@ -25,11 +25,10 @@ async function readReview(form: FormData) {
   const year = data.fiscalYearOptions.find((item) => item.id === fiscalYearId);
   const organization = data.organizationOptions.find((item) => item.id === organizationId && (!item.fiscalYearId || item.fiscalYearId === fiscalYearId));
   const account = data.accountCodeOptions.find((item) => item.id === accountId && !item.isRevenue);
-  if (!year?.startDate || !year.endDate || !organization || !account || month < year.startDate.slice(0, 7) || month > year.endDate.slice(0,7)) {
-    throw new Error("Select an accessible fiscal year, expense account, organization, and month.");
+  if (!year?.startDate || !year.endDate || !organization || !account || (throughMonth && (throughMonth < year.startDate.slice(0, 7) || throughMonth > year.endDate.slice(0,7)))) {
+    throw new Error("Select an accessible fiscal year, expense account, and organization. If you choose a cutoff, it must be in the fiscal year.");
   }
-  const { lines, invalidRows } = readHiringArgosYtd(await file.text(), { fiscalYear: year.name, organization: organization.orgCode, account: account.code, month });
-  if (lines.length > 500) throw new Error("Use a YTD detail report with 500 or fewer lines for the selected month and account.");
+  const { lines, invalidRows } = readHiringArgosYtd(await file.text(), { fiscalYear: year.name, organization: organization.orgCode, account: account.code, throughMonth });
 
   const linked = new Map<string, { status: string; posted_date: string | null; posted_amount: number | string | null; encumbered_amount: number | string | null }>();
   for (let offset = 0; ; offset += 500) {
@@ -58,12 +57,13 @@ async function readReview(form: FormData) {
       postedDate: purchase.status === "posted" ? purchase.posted_date : null, postedCents: purchase.status === "posted" ? cents(purchase.posted_amount) : 0,
       encCents: purchase.status === "encumbered" ? cents(purchase.encumbered_amount) : 0, payroll });
   }
-  const reviewed = reviewHiringBannerLines(lines, payments);
+  const reviewed = reviewHiringBannerLines(lines, payments).sort((a, b) => b.date.localeCompare(a.date) || a.row - b.row);
+  const months = summarizeHiringBannerMonths(lines, payments, throughMonth);
   return { rows: reviewed, payments: payments.map(({ key, kind, id, label, scheduledOn, status, bannerDate, postedDate, postedCents }) => (
     { key, kind, id, label, scheduledOn, status, bannerDate, postedDate, postedCents }
-  )), invalidRows,
-    bannerCents: lines.reduce((total, line) => total + line.cents, 0),
-    appCents: payments.filter((payment) => payment.postedDate?.slice(0, 7) === month).reduce((total, payment) => total + payment.postedCents, 0), month };
+  )), invalidRows, months, throughMonth,
+    bannerCents: months.reduce((total, row) => total + row.bannerCents, 0),
+    appCents: months.reduce((total, row) => total + row.appCents, 0) };
 }
 
 export async function previewHiringBannerYtd(form: FormData) {
