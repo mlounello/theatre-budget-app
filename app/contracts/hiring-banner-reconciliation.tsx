@@ -5,6 +5,7 @@ import { SideDrawer } from "@/components/ui/side-drawer";
 import { ActionNotice } from "@/components/ui/action-notice";
 import { formatCurrency } from "@/lib/format";
 import { wizardMonthStarts } from "@/lib/month-end-variance-wizard";
+import { hiringReissueCandidates } from "@/lib/hiring-banner-review";
 import { previewHiringBannerYtd, recordHiringBannerYtdMatch } from "./actions/banner-reconciliation";
 
 type Review = Extract<Awaited<ReturnType<typeof previewHiringBannerYtd>>, { ok: true }>["review"];
@@ -28,12 +29,17 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
   const [page, setPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; message: string }>();
+  const [groupMode, setGroupMode] = useState(false);
+  const [groupRows, setGroupRows] = useState<number[]>([]);
+  const [groupPayment, setGroupPayment] = useState("");
   const payment = new Map(review?.payments.map((row) => [row.key, row]));
   const filtered = review?.rows.filter((row) => (!reviewMonth || row.date.slice(0,7) === reviewMonth) &&
     (filter === "all" || (filter === "review" && row.reason !== "Already matched") || (filter === "matched" && row.reason === "Already matched"))) ?? [];
   const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  const groupLines = review?.rows.filter((line) => groupRows.includes(line.row)) ?? [];
+  const groupCandidates = groupMode && review ? hiringReissueCandidates(groupLines, review.rows, review.payments) : [];
 
-  function clearComparison() { setReview(undefined); setChoices({}); setPage(0); setReviewMonth(""); setNotice(undefined); }
+  function clearComparison() { setReview(undefined); setChoices({}); setPage(0); setReviewMonth(""); setNotice(undefined); setGroupRows([]); setGroupPayment(""); }
   function payload() {
     const form = new FormData();
     form.set("fiscalYearId", fiscalYearId); form.set("organizationId", organization); form.set("accountId", account); form.set("throughMonth", throughMonth);
@@ -49,13 +55,14 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
     } catch { setNotice({ ok: false, message: "Could not compare the report. Try again." }); }
     finally { setBusy(false); }
   }
-  async function match(row: number, key: string) {
+  async function match(row: number, key: string, grouped: number[] = []) {
     setBusy(true); setNotice(undefined);
     try {
       const form = payload(); form.set("row", String(row)); form.set("paymentKey", key);
+      for (const selected of grouped) form.append("groupRow", String(selected));
       const result = await recordHiringBannerYtdMatch(form);
       if (!result.ok) { setNotice(result); return; }
-      setReview(undefined); setChoices({});
+      setReview(undefined); setChoices({}); setGroupRows([]); setGroupPayment(""); setGroupMode(false);
       const refreshed = await previewHiringBannerYtd(payload());
       if (refreshed.ok) setReview(refreshed.review);
       setNotice(refreshed.ok ? result : { ok: false, message: `${result.message} Compare again to refresh the results.` });
@@ -100,12 +107,32 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
             <option value="">All months in this comparison</option>{review.months.map((row) => <option value={row.month} key={row.month}>{monthLabel(row.month)}</option>)}
           </select></label>
         </div>
+        <div className="varianceDrawerSection">
+          <button type="button" className="tinyButton" disabled={busy} onClick={() => {
+            setGroupMode(!groupMode); setGroupRows([]); setGroupPayment("");
+            if (!groupMode) { setFilter("all"); setReviewMonth(""); setPage(0); }
+          }}>{groupMode ? "Cancel reissue grouping" : "Link a check, credit, and reissue"}</button>
+          {groupMode ? <>
+            <p>Select the original check, its equal credit, and the replacement check from the same account. Selections stay checked as you change pages or filter months.</p>
+            <p role="status">{groupLines.length} of 3 selected · {dollars(groupLines.reduce((total, line) => total + line.cents, 0))} net</p>
+            <ul>{groupLines.map((line) => <li key={line.row}>{line.document || "No document"} · {line.date} · {dollars(line.cents)}</li>)}</ul>
+            {groupLines.length === 3 && !groupCandidates.length ? <ActionNotice tone="warning">No eligible installment for these lines. Check the dates and amounts, and include any previously matched check in the group.</ActionNotice> : null}
+            {groupCandidates.length ? <label>One installment for all three lines<select value={groupPayment} disabled={busy} onChange={(event) => setGroupPayment(event.target.value)}>
+              <option value="">Choose installment</option>{groupCandidates.map((row) => <option key={row.key} value={row.key}>{row.label} · {row.scheduledOn ?? "No scheduled date"}</option>)}
+            </select></label> : null}
+            <button type="button" className="buttonLink buttonPrimary" disabled={busy || !groupCandidates.some((row) => row.key === groupPayment)}
+              onClick={() => void match(0,groupPayment,groupRows)}>Confirm three-line match</button>
+          </> : null}
+        </div>
         {!filtered.length ? <p>No Banner lines in this view.</p> : <div className="tableWrap hiringBannerReviewTable"><table>
           <thead><tr><th scope="col">Banner detail</th><th scope="col">Amount</th><th scope="col">Hiring payment</th></tr></thead><tbody>
           {filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((row) => {
             const selected = choices[row.row] ?? row.suggestedKey;
             return <tr key={row.row}><th scope="row">{row.document} · {row.date}<div><small>{row.description}</small></div></th>
-              <td>{dollars(row.cents)}</td><td>{row.reason ?? <div className="hiringBannerMatchChoice">
+              <td>{dollars(row.cents)}</td><td>{groupMode ? <label className="checkboxLabel"><input type="checkbox" checked={groupRows.includes(row.row)}
+                disabled={busy || (!groupRows.includes(row.row) && groupRows.length >= 3)} onChange={(event) => {
+                  setGroupPayment(""); setGroupRows((current) => event.target.checked ? [...current,row.row] : current.filter((id) => id !== row.row));
+                }} />Include {row.document || "this line"} in reissue group</label> : row.reason ?? <div className="hiringBannerMatchChoice">
                 <label>{row.suggestedKey ? "Suggested match — verify before recording" : "Choose a match if you recognize the payment"}
                   <select value={selected} disabled={busy} onChange={(event) => setChoices((current) => ({ ...current, [row.row]: event.target.value }))}>
                     <option value="">Leave unmatched</option>{row.choiceKeys.map((key) => <option value={key} key={key}>{payment.get(key)?.label} · {payment.get(key)?.scheduledOn ?? "No scheduled date"}{payment.get(key)?.status === "check_paid" ? " · Previously marked paid" : ""}</option>)}
@@ -119,9 +146,11 @@ export function HiringBannerReconciliation({ fiscalYearId, startDate, organizati
         <details>
           <summary>App payments already posted {reviewMonth ? `in ${monthLabel(reviewMonth)}` : "in this comparison"}</summary>
           <ul>{review.payments.filter((row) => {
-            const postedMonth = row.postedDate?.slice(0, 7);
-            return postedMonth && (!review.throughMonth || postedMonth <= review.throughMonth) && (!reviewMonth || postedMonth === reviewMonth);
-          }).map((row) => <li key={row.key}>{row.label} · {row.postedDate} · {dollars(row.postedCents)}{!row.bannerDate ? " · Banner not verified" : ""}</li>)}</ul>
+            return row.postedDate || row.history?.length;
+          }).flatMap((row) => (row.history?.length ? row.history : [{ kind: "payment", date: row.postedDate!, document: row.bannerDocument, cents: row.postedCents }]).filter((entry) => {
+            const month = entry.date.slice(0,7);
+            return (!review.throughMonth || month <= review.throughMonth) && (!reviewMonth || month === reviewMonth);
+          }).map((entry) => <li key={`${row.key}:${entry.kind}`}>{row.label} · {entry.date} · {dollars(entry.cents)}{entry.document ? ` · ${entry.document} (${entry.kind})` : " · Banner not verified"}</li>))}</ul>
         </details>
       </> : null}
     </SideDrawer>

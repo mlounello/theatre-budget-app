@@ -1,12 +1,13 @@
 "use server";
 
 import { z } from "zod";
+import { revalidatePath } from "next/cache";
 import { getAccessContext } from "@/lib/access";
 import { getContractsData } from "@/lib/db/contracts";
 import { getSupabaseServerClient } from "@/lib/supabase-server";
 import { emptyState, getErrorMessage } from "@/lib/action-helpers";
-import { readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
-import { updateContractInstallmentStatusAction, updateUnionContributionStatusAction } from "./payments";
+import { hiringReissueCandidates, readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths, type HiringBannerCandidate } from "@/lib/hiring-banner-review";
+import { updateUnionContributionStatusAction } from "./payments";
 
 const cents = (value: number | string | null) => Math.round(Number(value ?? 0) * 100);
 const uuid = z.string().uuid();
@@ -49,43 +50,59 @@ async function readReview(form: FormData) {
     const kind = isInstallment ? "installment" : "union";
     const payroll = isInstallment && row.paymentChannel === "payroll";
     const label = isInstallment ? `${contract.contractorName} · ${payroll ? "Paycheck" : "Installment"} ${row.installmentNumber}` : `${row.fundName} · ${contract.contractorName}`;
-    payments.push({ key: `${kind}:${row.id}`, id: row.id, kind, label: `${label} · ${contract.projectName}`,
+    const terminated = contract.engagementStatus === "terminated";
+    payments.push({ key: `${kind}:${row.id}`, id: row.id, kind, label: `${label} · ${contract.projectName}${terminated ? " · Terminated (historical payment only)" : ""}`,
       names: isInstallment ? [contract.contractorName] : [row.fundName, contract.contractorName], vendor: isInstallment ? contract.contractorEmployeeId : row.vendorNumber,
       scheduledOn: row.dueDate, cents: cents(isInstallment ? row.installmentAmount : row.amount),
-      status: contract.engagementStatus === "terminated" && row.status !== "check_paid" ? "cancelled" : row.status,
+      status: terminated && isInstallment && row.status === "cancelled" ? "planned" : terminated && !isInstallment ? "cancelled" : row.status,
+      terminated, history: isInstallment ? row.bannerHistory?.map((entry) => ({ kind: entry.kind, date: entry.date, document: entry.document, cents: cents(entry.amount) })) : undefined,
       bannerDate: row.bannerPostedOn, bannerDocument: row.bannerDocumentNumber,
       postedDate: purchase.status === "posted" ? purchase.posted_date : null, postedCents: purchase.status === "posted" ? cents(purchase.posted_amount) : 0,
       encCents: purchase.status === "encumbered" ? cents(purchase.encumbered_amount) : 0, payroll });
   }
   const reviewed = reviewHiringBannerLines(lines, payments).sort((a, b) => b.date.localeCompare(a.date) || a.row - b.row);
   const months = summarizeHiringBannerMonths(lines, payments, throughMonth);
-  return { rows: reviewed, payments: payments.map(({ key, kind, id, label, scheduledOn, status, bannerDate, postedDate, postedCents }) => (
-    { key, kind, id, label, scheduledOn, status, bannerDate, postedDate, postedCents }
+  return { supabase, fiscalYearId, organizationId, accountId, review: { rows: reviewed, payments: payments.map(({ key, kind, id, label, scheduledOn, status, bannerDate, bannerDocument, postedDate, postedCents, history, cents, payroll, terminated }) => (
+    { key, kind, id, label, scheduledOn, status, bannerDate, bannerDocument, postedDate, postedCents, history, cents, payroll, terminated }
   )), invalidRows, months, throughMonth,
     bannerCents: months.reduce((total, row) => total + row.bannerCents, 0),
-    appCents: months.reduce((total, row) => total + row.appCents, 0) };
+    appCents: months.reduce((total, row) => total + row.appCents, 0) } };
 }
 
 export async function previewHiringBannerYtd(form: FormData) {
-  try { return { ok: true as const, review: await readReview(form) }; }
+  try { return { ok: true as const, review: (await readReview(form)).review }; }
   catch (error) { return { ok: false as const, message: getErrorMessage(error, "Could not compare the Banner detail.") }; }
 }
 
 export async function recordHiringBannerYtdMatch(form: FormData) {
   try {
-    const review = await readReview(form);
+    const { review, supabase, fiscalYearId, organizationId, accountId } = await readReview(form);
     const line = review.rows.find((row) => row.row === Number(form.get("row")));
     const key = String(form.get("paymentKey") ?? "");
     const payment = review.payments.find((item) => item.key === key);
-    if (!line || !payment || !line.choiceKeys.includes(key)) throw new Error("This match is no longer available. Compare the report again.");
+    const groupRows = form.getAll("groupRow").map(Number);
+    const group = groupRows.map((id) => review.rows.find((row) => row.row === id)).filter((row) => row !== undefined);
+    const eligibleGroup = groupRows.length === 3 && hiringReissueCandidates(group, review.rows, review.payments).some((candidate) => candidate.key === key);
+    if (!payment || (groupRows.length ? !eligibleGroup : !line?.choiceKeys.includes(key))) throw new Error("This match is no longer available. Compare the report again.");
+    if (payment.kind === "installment") {
+      const entries = groupRows.length ? group.sort((a,b) => a.date.localeCompare(b.date) || a.row - b.row) : [line!];
+      const { error } = await supabase.rpc("record_hiring_banner_installment_history", {
+        p_installment_id: payment.id, p_fiscal_year_id: fiscalYearId, p_organization_id: organizationId, p_account_code_id: accountId,
+        p_lines: entries.map((row) => ({ document: row.document, posting_date: row.date, amount: row.cents / 100 }))
+      });
+      if (error) throw new Error(error.message);
+      for (const path of ["/contracts", "/", "/overview", "/institutional-budget", "/institutional-budget/month-end", "/variance"]) revalidatePath(path);
+      revalidatePath("/projects/[projectId]", "page");
+      return { ok: true as const, message: groupRows.length ? "Matched check, credit, and reissue to one installment. No payment was sent." : `Matched ${line!.document} to the installment. No payment was sent.` };
+    }
     const posting = new FormData();
-    posting.set(payment.kind === "installment" ? "installmentId" : "contributionId", payment.id);
+    posting.set("contributionId", payment.id);
     posting.set("status", "check_paid");
-    posting.set("bannerPostedOn", line.date);
-    posting.set("bannerAmount", (line.cents / 100).toFixed(2));
-    posting.set("bannerDocumentNumber", line.document);
-    const result = payment.kind === "installment" ? await updateContractInstallmentStatusAction(emptyState, posting) : await updateUnionContributionStatusAction(emptyState, posting);
+    posting.set("bannerPostedOn", line!.date);
+    posting.set("bannerAmount", (line!.cents / 100).toFixed(2));
+    posting.set("bannerDocumentNumber", line!.document);
+    const result = await updateUnionContributionStatusAction(emptyState, posting);
     if (!result.ok) throw new Error(result.message || "The match was not recorded.");
-    return { ok: true as const, message: `Recorded ${line.document} using Banner's posting date. No payment was sent.` };
+    return { ok: true as const, message: `Recorded ${line!.document} using Banner's posting date. No payment was sent.` };
   } catch (error) { return { ok: false as const, message: getErrorMessage(error, "Could not record the match.") }; }
 }

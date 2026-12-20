@@ -13,7 +13,7 @@ async function load(name, resolve = require) {
   return exports;
 }
 const csvParser = await load("banner-reconciliation-files");
-const { readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths } = await load("hiring-banner-review", (name) => name === "./banner-reconciliation-files" ? csvParser : require(name));
+const { hiringReissueCandidates, readHiringArgosYtd, reviewHiringBannerLines, summarizeHiringBannerMonths } = await load("hiring-banner-review", (name) => name === "./banner-reconciliation-files" ? csvParser : require(name));
 const header = "FISCAL_YEAR,ORGN_CODE,ACCT_CODE,DOC_CODE,TRANS_AMT,DR_CR_IND,TRANS_DATE,TRANS_DESC,VENDOR_ID";
 const scope = { fiscalYear: "FY27", organization: "2AC230", account: "13100", throughMonth: "2026-11" };
 const fixture = [header,
@@ -64,6 +64,26 @@ test("suggestions need identifying evidence; tied, partial, duplicate, and alrea
   assert.deepEqual(reviewHiringBannerLines([credit], [one])[0].choiceKeys, []);
   assert.match(reviewHiringBannerLines([line, { ...line, row: 99 }], [one])[0].reason, /Repeated/);
   assert.equal(reviewHiringBannerLines([line], [payment("posted", { bannerDate: line.date, bannerDocument: line.document }), other])[0].reason, "Already matched");
+});
+
+test("one terminated installment can match Banner history, including a check, credit and reissue with separate dates", () => {
+  const rows = [
+    { row: 2, document: "CHECK1", date: "2026-09-18", cents: 100000, description: "Rivera, Emily", vendor: "9000" },
+    { row: 3, document: "CREDIT", date: "2026-10-10", cents: -100000, description: "Rivera, Emily", vendor: "9000" },
+    { row: 4, document: "CHECK2", date: "2026-11-12", cents: 100000, description: "Rivera, Emily", vendor: "9000" }
+  ];
+  const terminated = payment("terminated", { terminated: true, payroll: false });
+  const other = payment("payroll", { payroll: true });
+  assert.equal(reviewHiringBannerLines([rows[0]], [terminated])[0].suggestedKey, "terminated");
+  assert.deepEqual(hiringReissueCandidates(rows, rows, [terminated, other]).map((entry) => entry.key), [terminated.key]);
+  assert.equal(hiringReissueCandidates(rows, [...rows, { ...rows[0], row: 20 }], [terminated]).length, 0);
+  assert.equal(hiringReissueCandidates([{ ...rows[0], date: "2026-11-19" }, rows[1], rows[2]], rows, [terminated]).length, 0);
+  const prior = { ...terminated, bannerDate: rows[0].date, bannerDocument: rows[0].document, history: [{ kind: "payment", ...rows[0] }] };
+  assert.equal(hiringReissueCandidates(rows, rows, [prior]).length, 1);
+  const history = rows.map((row, index) => ({ kind: ["original","credit","reissue"][index], ...row }));
+  const complete = { ...prior, bannerDate: rows[2].date, bannerDocument: rows[2].document, postedDate: rows[2].date, postedCents: 100000, history };
+  assert.deepEqual(summarizeHiringBannerMonths(rows, [complete]).map((entry) => entry.appCents), [100000,-100000,100000]);
+  assert.equal(reviewHiringBannerLines(rows, [complete]).filter((line) => line.reason === "Already matched").length, 3);
 });
 
 test("upload preview cannot post, and manual fields remain inside a drawer", async () => {

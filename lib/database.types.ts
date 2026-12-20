@@ -339,6 +339,12 @@ export type Database = {
           { foreignKeyName: "cc_statement_months_project_id_fkey"; columns: ["project_id"]; isOneToOne: false; referencedRelation: "projects"; referencedColumns: ["id"] }
         ];
       };
+      hiring_banner_installment_history: {
+        Row: { installment_id: string; purchase_id: string; fiscal_year_id: string; organization_id: string; account_code_id: string; posting_kind: string; posting_date: string; document_number: string; amount: number; recorded_by: string; recorded_at: string };
+        Insert: never;
+        Update: never;
+        Relationships: [];
+      };
       "contract_installments": {
         Row: {
           "id": string;
@@ -3372,6 +3378,7 @@ export type Database = {
     Functions: {
       create_monthly_variance: { Args: { p_bucket_ids: string[] }; Returns: string };
       save_month_end_variance: { Args: { p_id: string; p_fiscal_year_id: string; p_organization_id: string; p_targets: Json }; Returns: string };
+      record_hiring_banner_installment_history: { Args: { p_installment_id: string; p_fiscal_year_id: string; p_organization_id: string; p_account_code_id: string; p_lines: Json }; Returns: undefined };
     } & Record<string, { Args: Record<string, unknown>; Returns: unknown }>;
     Enums: Record<string, string>;
     CompositeTypes: Record<string, never>;

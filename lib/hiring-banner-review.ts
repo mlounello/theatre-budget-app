@@ -5,10 +5,32 @@ export type HiringBannerCandidate = {
   key: string; kind: "installment" | "union"; id: string; label: string; names: string[]; vendor: string | null;
   scheduledOn: string | null; cents: number; status: string; bannerDate: string | null; bannerDocument: string | null;
   postedDate: string | null; postedCents: number; encCents: number; payroll: boolean;
+  terminated?: boolean;
+  history?: { kind: string; date: string; document: string; cents: number }[];
 };
 
 const normalize = (value: string) => value.toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const identity = (document: string, date: string, cents: number) => `${document.trim().toUpperCase()}|${date}|${cents}`;
+
+type GroupCandidate = Pick<HiringBannerCandidate, "key" | "kind" | "payroll" | "cents" | "status" | "history" | "bannerDate" | "bannerDocument">;
+function postingKeys(payment: GroupCandidate) {
+  return payment.history?.length ? payment.history.map((line) => identity(line.document,line.date,line.cents))
+    : payment.bannerDate && payment.bannerDocument ? [identity(payment.bannerDocument,payment.bannerDate,payment.cents)] : [];
+}
+
+export function hiringReissueCandidates<T extends GroupCandidate>(group: HiringBannerLine[], reportLines: HiringBannerLine[], payments: T[]) {
+  if (group.length !== 3) return [];
+  const positives = group.filter((line) => line.cents > 0).sort((a,b) => a.date.localeCompare(b.date));
+  const credit = group.find((line) => line.cents < 0);
+  if (positives.length !== 2 || !credit || positives[0].cents !== positives[1].cents || positives[0].cents !== -credit.cents ||
+      credit.date < positives[0].date || credit.date > positives[1].date || group.some((line) => !line.document || line.document.length > 120)) return [];
+  const keys = group.map((line) => identity(line.document,line.date,line.cents));
+  if (new Set(keys).size !== 3 || keys.some((key) => reportLines.filter((line) => identity(line.document,line.date,line.cents) === key).length !== 1)) return [];
+  const occupied = new Map(payments.flatMap((payment) => postingKeys(payment).map((key) => [key,payment.key] as const)));
+  return payments.filter((payment) => payment.kind === "installment" && !payment.payroll && payment.cents === positives[0].cents &&
+    payment.status !== "cancelled" && (payment.history?.length ?? 0) < 3 && keys.every((key) => !occupied.has(key) || occupied.get(key) === payment.key) &&
+    (!payment.bannerDate || positives.some((line) => payment.bannerDate === line.date && (!payment.bannerDocument || payment.bannerDocument.toUpperCase() === line.document))));
+}
 const yearKey = (value: string) => value.trim().match(/^(?:FY\s*)?(?:20)?(\d{2})$/i)?.[1];
 
 function dateValue(raw: string) {
@@ -68,6 +90,15 @@ export function summarizeHiringBannerMonths(lines: HiringBannerLine[], payments:
     month.bannerRows++;
   }
   for (const payment of payments) {
+    if (payment.history?.length) {
+      for (const posting of payment.history) {
+        if (throughMonth && posting.date.slice(0, 7) > throughMonth) continue;
+        const month = monthTotals(posting.date);
+        month.appCents += posting.cents;
+        month.appRows++;
+      }
+      continue;
+    }
     if (!payment.postedDate || (throughMonth && payment.postedDate.slice(0, 7) > throughMonth)) continue;
     const month = monthTotals(payment.postedDate);
     month.appCents += payment.postedCents;
@@ -82,7 +113,7 @@ export function reviewHiringBannerLines(lines: HiringBannerLine[], payments: Hir
     const key = identity(line.document, line.date, line.cents);
     seen.set(key, (seen.get(key) ?? 0) + 1);
   }
-  const confirmed = new Set(payments.filter((p) => p.bannerDate && p.bannerDocument).map((p) => identity(p.bannerDocument!, p.bannerDate!, p.cents)));
+  const confirmed = new Set(payments.flatMap(postingKeys));
   const availableByAmount = new Map<number, HiringBannerCandidate[]>();
   for (const payment of payments) {
     if (payment.bannerDate || payment.status === "cancelled") continue;
@@ -92,9 +123,9 @@ export function reviewHiringBannerLines(lines: HiringBannerLine[], payments: Hir
   }
   return lines.map((line) => {
     const key = identity(line.document, line.date, line.cents);
-    const reason = line.cents <= 0 ? "Credit or zero amount — review separately" : !line.document ? "No Banner document number — review separately" : line.document.length > 120 ? "Document number too long — review separately"
-      : (seen.get(key) ?? 0) > 1 ? "Repeated document, date, and amount — review separately"
-      : confirmed.has(key) ? "Already matched" : null;
+    const reason = (seen.get(key) ?? 0) > 1 ? "Repeated document, date, and amount — review separately"
+      : confirmed.has(key) ? "Already matched" : line.cents <= 0 ? "Credit or zero amount — review separately"
+      : !line.document ? "No Banner document number — review separately" : line.document.length > 120 ? "Document number too long — review separately" : null;
     const details = ` ${normalize(line.description)} `;
     const choices = reason ? [] : (availableByAmount.get(line.cents) ?? []).map((p) => {
       const vendor = Boolean(line.vendor && p.vendor && normalize(line.vendor) === normalize(p.vendor));

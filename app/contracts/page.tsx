@@ -296,6 +296,9 @@ export default async function ContractsPage({
                         {contract.contractRole || "Role not set"} · {contract.projectName} · {installment.paymentChannel === "payroll" ? `Pay date ${shortDate(installment.dueDate)}` : `Due ${shortDate(installment.dueDate)} · Mail by ${shortDate(installment.mailBy)}`}
                       </small>
                       {installment.bannerPostedOn ? <small>Banner posted {shortDate(installment.bannerPostedOn)}{installment.bannerDocumentNumber ? ` · ${installment.bannerDocumentNumber}` : ""}</small> : installment.status === "check_paid" ? <small>Paid · Banner posting not verified</small> : null}
+                      {installment.bannerHistory?.length === 3 ? <details><summary>Check, credit, and reissue</summary><ul>
+                        {installment.bannerHistory.map((entry) => <li key={entry.kind}>{entry.document} · {shortDate(entry.date)} · {formatCurrency(entry.amount)}</li>)}
+                      </ul></details> : null}
                     </div>
                     <StatusPill tone={installmentTone(installment.status)}>{installmentLabel(installment.status, installment.paymentChannel)}</StatusPill>
                     <div className="contractCheckActions">

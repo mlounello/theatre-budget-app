@@ -109,6 +109,7 @@ export type ContractInstallmentRow = {
   checkPaidOn: string | null;
   bannerPostedOn: string | null;
   bannerDocumentNumber: string | null;
+  bannerHistory?: { kind: string; date: string; document: string; amount: number }[];
   automationStatus: CheckRequestAutomationStatus;
   automationSentAt: string | null;
   automationLastError: string | null;
@@ -336,6 +337,29 @@ export async function getContractsData(): Promise<{
     automationSentAt: (row.automation_sent_at as string | null) ?? null,
     automationLastError: (row.automation_last_error as string | null) ?? null
   }));
+
+  const historyByInstallment = new Map<string, NonNullable<ContractInstallmentRow["bannerHistory"]>>();
+  const installmentIds = installments.map((row) => row.id);
+  for (let index = 0; index < installmentIds.length; index += 150) {
+    const { data: history, error: historyError } = await supabase.from("hiring_banner_installment_history")
+      .select("installment_id,posting_kind,posting_date,document_number,amount")
+      .in("installment_id", installmentIds.slice(index, index + 150)).order("posting_date").order("posting_kind");
+    if (historyError) throw historyError;
+    for (const row of history ?? []) {
+      const entries = historyByInstallment.get(row.installment_id) ?? [];
+      entries.push({ kind: row.posting_kind, date: row.posting_date, document: row.document_number, amount: Number(row.amount) });
+      historyByInstallment.set(row.installment_id, entries);
+    }
+  }
+  for (const installment of installments) {
+    const entries = historyByInstallment.get(installment.id);
+    if (!entries?.length) continue;
+    const latest = entries.find((entry) => entry.kind === "reissue") ?? entries[0];
+    installment.bannerHistory = entries;
+    installment.bannerPostedOn = latest.date;
+    installment.bannerDocumentNumber = latest.document;
+    installment.status = "check_paid";
+  }
 
   const unionContributions: ContractUnionContributionRow[] = (unionContributionRows ?? []).map((row) => ({
     id: row.id as string,

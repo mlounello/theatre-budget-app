@@ -59,6 +59,7 @@ export function ContractInstallmentControl({ installment }: { installment: Contr
   const [status, setStatus] = useState(installment.status);
   const [open, setOpen] = useState(false);
   const isPayroll = installment.paymentChannel === "payroll";
+  if (installment.bannerHistory?.length) return <span className="helperText">{installment.bannerHistory.length === 3 ? "Check, credit & reissue matched" : "Banner matched"}</span>;
 
   return (
     <>
