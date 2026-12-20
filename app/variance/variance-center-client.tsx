@@ -19,7 +19,7 @@ import { StatusPill, type StatusTone } from "@/components/ui/status-controls";
 import { draftCleanupLabel, draftHasWork } from "@/lib/monthly-variance-review";
 
 export type VarianceSourceLine = { id: string; budgetPlanMonthId: string; targetBudgetPlanMonthId: string; label: string; targetLabel: string; amount: number; narrative: string | null; crossOrgOverride: boolean };
-export type VarianceTargetLine = { id: string; budgetPlanMonthId: string; fiscalYearId: string | null; organizationId: string | null; label: string; shortageAmount: number; currentShortage: number | null };
+export type VarianceTargetLine = { id: string; budgetPlanMonthId: string; fiscalYearId: string | null; organizationId: string | null; label: string; shortageAmount: number; currentShortage: number | null; narrative: string | null };
 export type VarianceRow = {
   id: string; status: string; reason: string | null; totalTransferAmount: number; targetShortage: number; totalSourced: number; createdAt: string;
   purchaseTitle: string | null; projectName: string | null; fiscalYearName: string | null; targetFiscalYearId: string | null;
@@ -80,6 +80,7 @@ function TargetLineList({ variance }: { variance: VarianceRow }) {
       return <details className="sourceLineRow" key={target.id}><summary><strong>{target.label}</strong>
         <span className="helperText"> · Requested {money(target.shortageAmount)} · Sourced {money(sourced)} · Remaining {money(Math.max(target.shortageAmount - sourced, 0))}</span>
       </summary>
+      {target.narrative ? <p>{target.narrative}</p> : null}
       {["draft", "ready_for_review", "submitted"].includes(variance.status) && target.currentShortage !== null && target.currentShortage !== target.shortageAmount ? <p className="helperText">Current posted shortage: {money(target.currentShortage)}</p> : null}
       {lines.length ? <ul>{lines.map((line) => <li key={line.id}>{line.label} · {money(line.amount)}{line.narrative ? ` · ${line.narrative}` : ""}</li>)}</ul> : <p className="helperText">No sources for this target yet.</p>}</details>;
     })}
@@ -123,7 +124,7 @@ function SourcePicker({ variance, targetLine, sourceCandidates, remaining }: { v
 
 function SourceRouting({ variance, sourceCandidates }: { variance: VarianceRow; sourceCandidates: SourceCandidate[] }) {
   const [state, action] = useActionState(addVarianceSourceLineAction, initialState);
-  const targets = variance.targetLines.length > 0 ? variance.targetLines : [{ id: `${variance.id}:target`, budgetPlanMonthId: "", fiscalYearId: variance.targetFiscalYearId, organizationId: variance.targetOrganizationId, label: variance.targetLabel ?? "Target bucket", shortageAmount: variance.targetShortage, currentShortage: null }];
+  const targets = variance.targetLines.length > 0 ? variance.targetLines : [{ id: `${variance.id}:target`, budgetPlanMonthId: "", fiscalYearId: variance.targetFiscalYearId, organizationId: variance.targetOrganizationId, label: variance.targetLabel ?? "Target bucket", shortageAmount: variance.targetShortage, currentShortage: null, narrative: null }];
   const [selectedTargetId, setSelectedTargetId] = useState(targets[0]?.budgetPlanMonthId ?? "");
   if (!["draft", "ready_for_review"].includes(variance.status)) return null;
   const target = targets.find((item) => item.budgetPlanMonthId === selectedTargetId) ?? targets[0];

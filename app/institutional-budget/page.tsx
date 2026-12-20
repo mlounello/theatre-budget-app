@@ -273,6 +273,7 @@ export default async function InstitutionalBudgetPage({
       <header className="sectionHeader">
         <p className="eyebrow">Institutional Budget</p>
         <h1>Institutional Budget</h1>
+        <Link className="buttonLink buttonPrimary" href={`/institutional-budget/month-end?${new URLSearchParams({ fiscalYearId, ...(organizationId ? { organizationId } : {}) })}`}>Month-End Variance Wizard</Link>
         <p className="heroSubtitle">
           Review posted actuals against the adjusted monthly expense budget. Open ENC is shown separately and never creates a variance shortage.
         </p>

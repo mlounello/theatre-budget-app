@@ -31,12 +31,16 @@ export async function GET(_request: Request, { params }: { params: Promise<{ var
   const { data: linesData, error: linesError } = await supabase
     .from("variance_request_lines")
     .select(
-      "id, transfer_amount, narrative, from_organization_id, from_account_code_id, from_month_start, to_organization_id, to_account_code_id, to_month_start"
+      "id, transfer_amount, narrative, from_organization_id, from_account_code_id, from_month_start, to_organization_id, to_account_code_id, to_month_start, to_budget_plan_month_id"
     )
     .eq("variance_request_id", varianceId)
     .order("created_at", { ascending: true });
   if (linesError) return NextResponse.json({ error: linesError.message }, { status: 500 });
   if (!linesData || linesData.length === 0) return NextResponse.json({ error: "No variance lines found" }, { status: 404 });
+  const { data: targetNotes, error: targetError } = await supabase.from("variance_request_targets")
+    .select("budget_plan_month_id,narrative").eq("variance_request_id", varianceId);
+  if (targetError) return NextResponse.json({ error: targetError.message }, { status: 500 });
+  const narrativeByTarget = new Map((targetNotes ?? []).map((target) => [target.budget_plan_month_id, target.narrative]));
 
   const organizationIds = Array.from(
     new Set(
@@ -82,7 +86,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ var
     const toAccount = accountById.get((line.to_account_code_id as string | null) ?? "");
     const amount = asNumber(line.transfer_amount as string | number | null);
     const narrative =
-      (line.narrative as string | null) ||
+      [narrativeByTarget.get(line.to_budget_plan_month_id), line.narrative].filter(Boolean).join(" — ") ||
       `Variance for ${purchase?.title ?? "request"}${purchase?.reference_number ? ` (${purchase.reference_number})` : ""}.`;
 
     return {

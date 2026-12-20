@@ -45,7 +45,7 @@ export default async function VariancePage({
     varianceIds.length > 0
       ? await supabase
           .from("variance_request_targets")
-          .select("id, variance_request_id, budget_plan_month_id, shortage_amount, created_at")
+          .select("id, variance_request_id, budget_plan_month_id, shortage_amount, narrative, created_at")
           .in("variance_request_id", varianceIds)
           .order("created_at", { ascending: true })
       : { data: [], error: null };
@@ -159,6 +159,7 @@ export default async function VariancePage({
     variance_request_id?: string | null;
     budget_plan_month_id?: string | null;
     shortage_amount?: string | number | null;
+    narrative?: string | null;
   }>) {
     const varianceRequestId = target.variance_request_id ?? "";
     const bucket = targetBucketById.get(target.budget_plan_month_id ?? "");
@@ -168,6 +169,7 @@ export default async function VariancePage({
       fiscalYearId: (bucket?.fiscal_year_id as string | null | undefined) ?? null,
       organizationId: (bucket?.organization_id as string | null | undefined) ?? null,
       shortageAmount: moneyLabel(target.shortage_amount),
+      narrative: target.narrative ?? null,
       currentShortage: bucket ? Math.max(0, -moneyLabel(bucket.official_available_amount)) : null,
       label: bucket
         ? [bucket.org_code, bucket.account_code, bucket.account_name, bucket.month_start ? String(bucket.month_start).slice(0, 7) : null]
@@ -193,6 +195,7 @@ export default async function VariancePage({
           fiscalYearId: (targetBucket.fiscal_year_id as string | null | undefined) ?? null,
           organizationId: (targetBucket.organization_id as string | null | undefined) ?? null,
           shortageAmount: Math.abs(Math.min(moneyLabel(targetBucket.official_available_amount), 0)),
+          narrative: null,
           currentShortage: Math.max(0, -moneyLabel(targetBucket.official_available_amount)),
           label: [targetBucket.org_code, targetBucket.account_code, targetBucket.account_name, targetBucket.month_start ? String(targetBucket.month_start).slice(0, 7) : null]
             .filter(Boolean)

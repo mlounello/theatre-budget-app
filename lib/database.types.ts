@@ -3238,6 +3238,7 @@ export type Database = {
           "account_code_id": string;
           "month_start": string;
           "shortage_amount": number | string;
+          narrative: string | null;
           "created_at": string;
           "updated_at": string;
         };
@@ -3249,6 +3250,7 @@ export type Database = {
           "account_code_id"?: string;
           "month_start"?: string;
           "shortage_amount"?: number | string;
+          narrative?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
         };
@@ -3260,6 +3262,7 @@ export type Database = {
           "account_code_id"?: string;
           "month_start"?: string;
           "shortage_amount"?: number | string;
+          narrative?: string | null;
           "created_at"?: string;
           "updated_at"?: string;
         };
@@ -3356,6 +3359,7 @@ export type Database = {
     Views: Record<string, { Row: Record<string, unknown>; Relationships: [] }>;
     Functions: {
       create_monthly_variance: { Args: { p_bucket_ids: string[] }; Returns: string };
+      save_month_end_variance: { Args: { p_id: string; p_fiscal_year_id: string; p_organization_id: string; p_targets: Json }; Returns: string };
     } & Record<string, { Args: Record<string, unknown>; Returns: unknown }>;
     Enums: Record<string, string>;
     CompositeTypes: Record<string, never>;
