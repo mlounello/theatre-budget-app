@@ -111,7 +111,7 @@ export async function updateContractDetailsAction(
 
     const { data: existing, error: existingError } = await supabase
       .from("contracts")
-      .select("id, project_id, installment_count, production_category_id, tax_id_encrypted, tax_id_last4, is_union, union_agreement_id, w9_attachment_path")
+      .select("id, project_id, installment_count, production_category_id, tax_id_encrypted, tax_id_last4, is_union, union_agreement_id, w9_attachment_path,organization_id,fiscal_year_id,banner_account_code_id,engagement_type")
       .eq("id", contractId)
       .single();
     if (existingError || !existing) return err("Contract not found.");
@@ -163,12 +163,16 @@ export async function updateContractDetailsAction(
 
     const { data: installments, error: installmentsError } = await supabase
       .from("contract_installments")
-      .select("id, purchase_id, installment_number, installment_amount, status")
+      .select("id, purchase_id, installment_number, installment_amount, status,payroll_banner_hold_on")
       .eq("contract_id", contractId)
       .order("installment_number", { ascending: true });
     if (installmentsError) return err(installmentsError.message);
 
     const installmentsList = installments ?? [];
+    if (installmentsList.some((row) => row.payroll_banner_hold_on) && (existing.project_id !== projectId || existing.organization_id !== resolvedOrganizationId ||
+        existing.fiscal_year_id !== resolvedFiscalYearId || existing.banner_account_code_id !== bannerAccountCodeId || existing.engagement_type !== engagementType)) {
+      return err("The budget coding of a paid paycheck awaiting Banner cannot be changed from the hire editor.");
+    }
     const parts = artistInstallmentAmounts(contractValue, installmentCount, unionCalculation);
     if (installmentsList.some((row) => row.status === "check_paid" &&
       Math.round(Number(row.installment_amount) * 100) !== Math.round((parts[Number(row.installment_number) - 1] ?? 0) * 100))) {
@@ -350,7 +354,7 @@ export async function updateContractDetailsAction(
 
     const { data: updatedInstallments, error: updatedInstallmentsError } = await supabase
       .from("contract_installments")
-      .select("id, purchase_id, installment_number, status")
+      .select("id, purchase_id, installment_number, status,payroll_banner_hold_on")
       .eq("contract_id", contractId)
       .order("installment_number", { ascending: true });
     if (updatedInstallmentsError) return err(updatedInstallmentsError.message);
@@ -405,8 +409,8 @@ export async function updateContractDetailsAction(
       if (!installment.purchase_id) continue;
 
       const purchaseId = installment.purchase_id as string;
-      const nextStatus = hiringPaymentPurchaseStatus(installmentStatus, engagementType === "temporary_employee");
-      const requestedAmount = contractPaymentRequestedAmount(nextStatus, installmentAmount);
+      const nextStatus = installment.payroll_banner_hold_on ? "requested" : hiringPaymentPurchaseStatus(installmentStatus, engagementType === "temporary_employee");
+      const requestedAmount = installment.payroll_banner_hold_on ? 0 : contractPaymentRequestedAmount(nextStatus, installmentAmount);
       const encumberedAmount = contractPaymentEncumberedAmount(nextStatus, installmentAmount);
       const postedAmount = contractPaymentPostedAmount(nextStatus, installmentAmount);
 

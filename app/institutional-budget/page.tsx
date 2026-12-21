@@ -27,6 +27,8 @@ type MonthlyBudgetRow = {
   posted_actual_amount?: string | number | null;
   open_enc_amount?: string | number | null;
   pending_net_amount?: string | number | null;
+  payroll_hold_amount?: string | number | null;
+  payroll_source_reserve?: string | number | null;
   official_available_amount?: string | number | null;
   projected_available_amount?: string | number | null;
   is_revenue?: boolean | null;
@@ -115,7 +117,7 @@ export default async function InstitutionalBudgetPage({
   let query = supabase
     .from("v_monthly_variance_budget")
     .select(
-      "fiscal_year_id, fiscal_year_name, organization_id, org_code, organization_name, account_code_id, account_code, account_category, account_name, budget_plan_month_id, month_start, fiscal_month_index, monthly_allocation, adjusted_budget, posted_actual_amount, open_enc_amount, pending_net_amount, official_available_amount, projected_available_amount, is_revenue"
+      "fiscal_year_id, fiscal_year_name, organization_id, org_code, organization_name, account_code_id, account_code, account_category, account_name, budget_plan_month_id, month_start, fiscal_month_index, monthly_allocation, adjusted_budget, posted_actual_amount, open_enc_amount, pending_net_amount, official_available_amount, projected_available_amount, is_revenue,payroll_hold_amount,payroll_source_reserve"
     )
     .order("fiscal_year_name", { ascending: true })
     .order("org_code", { ascending: true })
@@ -208,6 +210,7 @@ export default async function InstitutionalBudgetPage({
       summary.allocated += asNumber(row.monthly_allocation);
       summary.posted += asNumber(row.posted_actual_amount);
       summary.openEnc += asNumber(row.open_enc_amount);
+      summary.payrollHold += asNumber(row.payroll_hold_amount);
       summary.available += asNumber(row.official_available_amount);
       summary.projected += asNumber(row.projected_available_amount);
       if (asNumber(row.official_available_amount) < 0) {
@@ -215,7 +218,7 @@ export default async function InstitutionalBudgetPage({
       }
       return summary;
     },
-    { allocated: 0, posted: 0, openEnc: 0, available: 0, projected: 0, needsVariance: 0 }
+    { allocated: 0, posted: 0, openEnc: 0, payrollHold: 0, available: 0, projected: 0, needsVariance: 0 }
   );
   const revenueTotals = revenueRows.reduce(
     (summary, row) => {
@@ -264,7 +267,7 @@ export default async function InstitutionalBudgetPage({
     "Fiscal Year": row.fiscal_year_name ?? "", "Organization": row.org_code ?? "", "Account": row.account_code ?? "",
     "Month": row.month_start ?? "", "Adopted Budget": asNumber(row.monthly_allocation),
     "Adjusted Budget": asNumber(row.adjusted_budget), "App Posted Actuals": asNumber(row.posted_actual_amount),
-    "Open ENC": asNumber(row.open_enc_amount), "Pending Transfers (Net)": asNumber(row.pending_net_amount),
+    "Open ENC": asNumber(row.open_enc_amount), "Payroll Hold": asNumber(row.payroll_hold_amount), "Reserved for Payroll": asNumber(row.payroll_source_reserve), "Pending Transfers (Net)": asNumber(row.pending_net_amount),
     "Posted Shortage": Math.max(0, -asNumber(row.official_available_amount))
   }));
 
@@ -294,6 +297,11 @@ export default async function InstitutionalBudgetPage({
           <span>Open ENC</span>
           <strong>{formatCurrency(totals.openEnc)}</strong>
           <small>Tracked separately from variances</small>
+        </article>
+        <article className="projectCard institutionalSummaryCard">
+          <span>Payroll held</span>
+          <strong>{formatCurrency(totals.payrollHold)}</strong>
+          <small>Paid, awaiting Banner posting; not available to transfer</small>
         </article>
         <article className="projectCard institutionalSummaryCard">
           <span>Available</span>
@@ -503,7 +511,8 @@ export default async function InstitutionalBudgetPage({
                                 <span><b>Adjusted</b> {formatCurrency(asNumber(cell.adjusted_budget))}</span>
                                 <span><b>Posted</b> {formatCurrency(asNumber(cell.posted_actual_amount))}</span>
                                 <span><b>Open ENC</b> {formatCurrency(asNumber(cell.open_enc_amount))}</span>
-                                {asNumber(cell.pending_net_amount) !== 0 ? <span><b>After pending transfers</b> {formatCurrency(projectedAvailable)}</span> : null}
+                                {asNumber(cell.payroll_hold_amount) ? <span><b>Payroll held</b> {formatCurrency(asNumber(cell.payroll_hold_amount))}</span> : null}
+                                {asNumber(cell.pending_net_amount) !== 0 || asNumber(cell.payroll_source_reserve) > 0 ? <span><b>After pending transfers and payroll reserve</b> {formatCurrency(projectedAvailable)}</span> : null}
                               </> : null}
                             </div>
                           ) : null}

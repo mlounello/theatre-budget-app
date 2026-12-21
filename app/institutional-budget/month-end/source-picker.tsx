@@ -51,10 +51,10 @@ export function MonthEndSourcePicker({ sources, target, used, excluded, remainin
     <div className="buttonCluster"><label className="checkboxLabel"><input type="checkbox" checked={showDepleted} onChange={(event) => { setShowDepleted(event.target.checked); setPage(0); }} />Show fully allocated sources</label>
       <button type="button" className="tinyButton" onClick={reset}>Reset source filters</button></div>
     <p role="status">{rows.length ? `${page * pageSize + 1}–${page * pageSize + activeRows.length} of ${rows.length} funding sources` : "No funding sources match these filters."}</p>
-    {activeRows.length ? <div className="tableWrap"><table><thead><tr><th scope="col">Org / Account</th><th scope="col">Month</th><th scope="col">Allocated here</th><th scope="col">Remaining</th><th scope="col">Open ENC</th><th scope="col">Action</th></tr></thead><tbody>
+    {activeRows.length ? <div className="tableWrap"><table><thead><tr><th scope="col">Org / Account</th><th scope="col">Month</th><th scope="col">Allocated here</th><th scope="col">Remaining</th><th scope="col">Open ENC</th><th scope="col">Reserved for payroll</th><th scope="col">Action</th></tr></thead><tbody>
       {activeRows.map((source) => <tr key={source.id}>
         <th scope="row">{source.orgCode} / {source.account} · {source.accountName}{source.rank === 0 ? <div><small>Same org and account</small></div> : null}</th>
-        <td>{sourceMonthLabel(source.month)}</td><td>{money(source.stagedCents)}</td><td>{money(Math.max(0, source.remainingCents))}</td><td>{formatCurrency(source.enc)}</td>
+        <td>{sourceMonthLabel(source.month)}</td><td>{money(source.stagedCents)}</td><td>{money(Math.max(0, source.remainingCents))}</td><td>{formatCurrency(source.enc)}</td><td>{formatCurrency(source.payrollReserve ?? 0)}</td>
         <td><button type="button" className="tinyButton" disabled={source.remainingCents <= 0 || remainingNeed <= 0}
           aria-label={`Use ${source.orgCode} ${source.account} ${sourceMonthLabel(source.month)}`}
           onClick={() => onChoose(source, Math.min(remainingNeed, source.remainingCents))}>Use source</button></td>

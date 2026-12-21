@@ -9,14 +9,56 @@ export type BannerMonthRow = {
 };
 export type AppMonthRow = {
   account: string; name: string; month: string; bucketId: string | null;
-  adopted: number; adjusted: number; posted: number; enc: number;
+  adopted: number; adjusted: number; posted: number; enc: number; payrollHold?: number;
 };
 export type MonthComparison = {
   key: string; account: string; name: string; month: string; bucketId: string | null;
   adoptedBanner: number | null; postedBanner: number | null; app: AppMonthRow | null;
   difference: string | null; shortage: number;
+  rawBannerPosted?: number | null;
+  dateReconciliation?: string;
 };
-export type WizardSource = { id: string; label: string; available: number; enc: number };
+export type WizardSource = { id: string; label: string; available: number; enc: number; payrollReserve?: number };
+
+export type BannerDateOverride = { document: string; transactionDate: string; activityDate: string; postingDate: string; cents: number };
+type DetailDateEvidence = { document: string; date: string; activityDate?: string | null; cents: number };
+
+export function reconcileBannerMonthDates(rows: BannerMonthRow[], account: string, overrides: BannerDateOverride[], detail?: {
+  lines: DetailDateEvidence[]; invalidRows: number;
+}) {
+  const relevant = overrides.filter((row) => row.transactionDate.slice(0,7) !== row.postingDate.slice(0,7));
+  const affected = new Set(relevant.flatMap((row) => [row.transactionDate.slice(0,7),row.postingDate.slice(0,7)]));
+  const fail = (issue: string) => ({ rows, affected, issue, adjusted: false });
+  if (!affected.size) return { rows, affected, issue: null, adjusted: false };
+  if (!detail) return fail("Upload the Argos YTD Detail CSV to verify the confirmed Banner date adjustment.");
+  if (detail.invalidRows) return fail("The Argos detail has unreadable rows. Verify the source before applying a Banner date adjustment.");
+  const raw = new Map<string, number>();
+  for (const row of detail.lines) {
+    const month = row.date.slice(0,7);
+    raw.set(month, (raw.get(month) ?? 0) + row.cents);
+  }
+  const adjusted = new Map(raw);
+  for (const override of relevant) {
+    const exact = detail.lines.filter((row) => row.document.trim().toUpperCase() === override.document.trim().toUpperCase() &&
+      row.date === override.transactionDate && row.activityDate === override.activityDate && row.cents === override.cents);
+    if (exact.length !== 1) return fail(`Argos detail must contain exactly one copy of the verified ${override.document} posting.`);
+    const from = override.transactionDate.slice(0,7);
+    const to = override.postingDate.slice(0,7);
+    adjusted.set(from, (adjusted.get(from) ?? 0) - override.cents);
+    adjusted.set(to, (adjusted.get(to) ?? 0) + override.cents);
+  }
+  const byMonth = new Map(rows.filter((row) => row.account === account).map((row) => [row.month.slice(0,7), row.posted]));
+  function matches(expected: Map<string, number>) {
+    return [...affected].every((month) => {
+      const reported = byMonth.get(month);
+      return reported != null && toCents(reported) === (expected.get(month) ?? 0);
+    });
+  }
+  if (matches(adjusted)) return { rows, affected, issue: null, adjusted: false };
+  if (!matches(raw)) return fail("The monthly Banner export does not tie to the Argos detail for the affected months. Check that both exports cover the same activity.");
+  return { rows: rows.map((row) => row.account === account && affected.has(row.month.slice(0,7))
+    ? { ...row, posted: (adjusted.get(row.month.slice(0,7)) ?? 0) / 100 } : row), affected, issue: null, adjusted: true };
+}
 export type WizardSourceBucket = WizardSource & { organizationId: string; orgCode: string; account: string; accountName: string; month: string };
 export type WizardTransfer = { targetId: string; narrative: string; lines: { sourceId: string; amount: string; note: string }[] };
 export const toCents = (amount: number) => Math.round(amount * 100);

@@ -45,12 +45,13 @@ export async function updateContractInstallmentStatusAction(
     if (!user) return err("You must be signed in.");
 
     const installmentId = String(formData.get("installmentId") ?? "").trim();
-    const nextStatus = parseInstallmentStatus(formData.get("status"));
+    const holdPayroll = formData.get("status") === "payroll_banner_hold";
+    const nextStatus = holdPayroll ? "check_paid" : parseInstallmentStatus(formData.get("status"));
     if (!installmentId) return err("Installment id is required.");
 
     const { data: installment, error: installmentError } = await supabase
       .from("contract_installments")
-      .select("id, contract_id, purchase_id, installment_amount, payment_channel, status, check_request_submitted_on, check_paid_on, banner_posted_on, contracts!inner(project_id)")
+      .select("id, contract_id, purchase_id, installment_amount, payment_channel, status, check_request_submitted_on, check_paid_on, banner_posted_on, payroll_banner_hold_on, contracts!inner(project_id)")
       .eq("id", installmentId)
       .single();
     if (installmentError || !installment) return err("Installment not found.");
@@ -63,6 +64,18 @@ export async function updateContractInstallmentStatusAction(
 
     const amount = parseMoney(String(installment.installment_amount ?? "0"));
     if (amount === 0) return err("Installment amount must be non-zero.");
+    if (holdPayroll) {
+      const holdOn = String(formData.get("payrollPaidOn") ?? "");
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(holdOn)) return err("Enter the payroll paid date.");
+      if (installment.payment_channel !== "payroll" || installment.banner_posted_on) return err("Only unmatched payroll can be held.");
+      const { data: updated, error } = await supabase.from("contract_installments")
+        .update({ status: "check_paid", check_paid_on: holdOn, payroll_banner_hold_on: holdOn }).eq("id", installmentId).select("id").maybeSingle();
+      if (error || !updated) return err(error?.message ?? "The payroll hold was not applied.");
+      for (const path of ["/contracts", "/", "/overview", `/projects/${projectId}`]) revalidatePath(path);
+      refreshHiringPostingViews();
+      return ok("Payroll paid. Funds held pending Banner posting.");
+    }
+    if (installment.payroll_banner_hold_on && nextStatus !== "check_paid") return err("This paid paycheck is held until matched to Banner.");
     if (installment.banner_posted_on && nextStatus !== "check_paid") return err("This payment is reconciled to Banner. Correct the posting details instead of changing it to unpaid.");
     const banner = nextStatus === "check_paid" ? await readBannerPosting(supabase, formData, installment.purchase_id, amount) : null;
 
@@ -128,6 +141,7 @@ export async function updateContractInstallmentStatusAction(
         check_paid_on: nextStatus === "check_paid" ? installment.check_paid_on ?? today : null,
         banner_posted_on: banner?.date ?? null,
         banner_document_number: banner?.document ?? null,
+        ...(banner && installment.payroll_banner_hold_on ? { payroll_banner_hold_on: null } : {}),
         ...(nextStatus === "cancelled"
           ? { automation_status: "not_ready", automation_ready_at: null, automation_ready_by_user_id: null }
           : {})

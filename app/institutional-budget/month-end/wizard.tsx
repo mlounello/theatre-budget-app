@@ -20,6 +20,7 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
   const [organization, setOrganization] = useState(initialOrganization);
   const [checkedMonths, setCheckedMonths] = useState<string[]>([]);
   const [file, setFile] = useState<File>();
+  const [detail, setDetail] = useState<File>();
   const [review, setReview] = useState<Review>();
   const [month, setMonth] = useState("");
   const [differencesOnly, setDifferencesOnly] = useState(false);
@@ -62,6 +63,7 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
     form.set("fiscalYearId", fiscalYearId);
     form.set("organizationId", organization);
     if (file) form.set("report", file);
+    if (detail) form.set("detail",detail);
     checkedMonths.forEach((value) => form.append("month", value));
     return form;
   }
@@ -117,6 +119,7 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
           <option value="">Choose organization</option>{organizations.map((org) => <option key={org.id} value={org.id}>{org.label}</option>)}
         </select></label>
         <label>Banner monthly export<input type="file" accept=".xlsx,.xls,.csv" disabled={busy} onChange={(event) => { changeScope(); setFile(event.target.files?.[0]); }} /></label>
+        <label>Argos YTD Detail CSV (for confirmed date adjustments)<input type="file" accept=".csv,text/csv" disabled={busy} onChange={(event) => { changeScope(); setDetail(event.target.files?.[0]); }} /></label>
       </div>
       <fieldset><legend>Months to compare</legend>
         <div className="buttonCluster">{months.map((value) => <label className="checkboxLabel" key={value}>
@@ -129,17 +132,20 @@ export function MonthEndVarianceWizard({ fiscalYearId, initialOrganization, orga
       {review ? <>
         <p role="status">{review.comparison.length} expense account/month rows compared · {mismatches} flagged. Flagged rows cannot be used for transfers.</p>
         <div className="inlineFilters">{monthsFilter}<label className="checkboxLabel"><input type="checkbox" checked={differencesOnly} onChange={(event) => setDifferencesOnly(event.target.checked)} />Differences only</label></div>
-        <div className="tableWrap"><table><thead><tr><th>Account</th><th>Adopted: Banner</th><th>Adopted: App</th><th>Posted: Banner</th><th>Posted: App</th><th>Review</th></tr></thead>
+        <div className="tableWrap"><table><thead><tr><th>Account</th><th>Adopted: Banner</th><th>Adopted: App</th><th>Posted: Banner</th><th>Posted: App</th><th>Payroll hold</th><th>Review</th></tr></thead>
           <tbody>{review.comparison.filter((row) => row.month === month && (!differencesOnly || row.difference)).map((row) => <tr key={row.key}>
-            <th scope="row">{row.account} · {row.name}</th><td>{money(row.adoptedBanner)}</td><td>{money(row.app?.adopted)}</td><td>{money(row.postedBanner)}</td><td>{money(row.app?.posted)}</td>
-            <td>{row.difference ?? (row.shortage > 0 && !row.bucketId ? "Matched; set up the budget month before transferring." : "Matched")}</td>
+            <th scope="row">{row.account} · {row.name}</th><td>{money(row.adoptedBanner)}</td><td>{money(row.app?.adopted)}</td>
+            <td>{money(row.postedBanner)}{row.rawBannerPosted !== undefined && row.rawBannerPosted !== row.postedBanner ? <div><small>Export: {money(row.rawBannerPosted)}</small></div> : null}</td>
+            <td>{money(row.app?.posted)}</td><td>{money(row.app?.payrollHold)}</td>
+            <td>{row.difference ?? (row.shortage > 0 && !row.bucketId ? "Matched; set up the budget month before transferring." : "Matched")}
+              {row.dateReconciliation ? <div><small>{row.dateReconciliation}</small></div> : null}</td>
           </tr>)}</tbody></table></div>
         <button type="button" className="buttonLink buttonPrimary" disabled={!targetMap.size || busy} onClick={() => go(1)}>Continue to matched shortages</button>
       </> : null}
     </> : null}
     {step === 1 && review ? <>
       <h2>Build transfers by month</h2>
-      <p>Only matched posted shortages can be selected. Open ENC is shown separately in the source picker and does not set the transfer amount.</p>
+      <p>Only matched posted shortages can be selected. Open ENC and payroll holds do not set the transfer amount. Funds held for payroll aren’t available as sources.</p>
       {monthsFilter}
       <div className="tableWrap"><table><thead><tr><th>Include</th><th>Target account</th><th>Adjusted budget</th><th>Posted</th><th>Open ENC</th><th>Shortage</th></tr></thead><tbody>
         {[...targetMap.values()].filter((item) => item.month === month).map((row) => <tr key={row.key}>

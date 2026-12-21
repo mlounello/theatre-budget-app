@@ -295,13 +295,13 @@ export default async function ContractsPage({
                       <small>
                         {contract.contractRole || "Role not set"} · {contract.projectName} · {installment.paymentChannel === "payroll" ? `Pay date ${shortDate(installment.dueDate)}` : `Due ${shortDate(installment.dueDate)} · Mail by ${shortDate(installment.mailBy)}`}
                       </small>
-                      {installment.bannerPostedOn ? <small>Banner posted {shortDate(installment.bannerPostedOn)}{installment.bannerDocumentNumber ? ` · ${installment.bannerDocumentNumber}` : ""}</small> : installment.status === "check_paid" ? <small>Paid · Banner posting not verified</small> : null}
+                      {installment.bannerPostedOn ? <small>Banner posted {shortDate(installment.bannerPostedOn)}{installment.bannerDocumentNumber ? ` · ${installment.bannerDocumentNumber}` : ""}</small> : installment.payrollBannerHoldOn ? <small>Funds held for payroll paid {shortDate(installment.payrollBannerHoldOn)} · Not ENC or posted</small> : installment.status === "check_paid" ? <small>Paid · Banner posting not verified</small> : null}
                       {installment.bannerHistory?.length === 3 ? <details><summary>Check, credit, and reissue</summary><ul>
                         {installment.bannerHistory.map((entry) => <li key={entry.kind}>{entry.document} · Posted {shortDate(entry.date)} · {formatCurrency(entry.amount)}
                           {entry.transactionDate && entry.activityDate ? ` · Banner transaction ${shortDate(entry.transactionDate)} · Activity ${shortDate(entry.activityDate)}` : ""}</li>)}
                       </ul></details> : null}
                     </div>
-                    <StatusPill tone={installmentTone(installment.status)}>{installmentLabel(installment.status, installment.paymentChannel)}</StatusPill>
+                    <StatusPill tone={installment.payrollBannerHoldOn ? "info" : installmentTone(installment.status)}>{installment.payrollBannerHoldOn ? "Paid — awaiting Banner posting" : installmentLabel(installment.status, installment.paymentChannel)}</StatusPill>
                     <div className="contractCheckActions">
                       {canManageContracts && contract.engagementStatus !== "terminated" ? <ContractInstallmentControl installment={installment} /> : null}
                       {canManageContracts && contract.engagementStatus !== "terminated" && installment.paymentChannel !== "payroll" && installment.status !== "check_paid" && installment.status !== "cancelled" ? <CheckRequestAutomationControl kind="installment" itemId={installment.id} status={installment.automationStatus} sentAt={installment.automationSentAt} error={installment.automationLastError} /> : null}
@@ -498,8 +498,8 @@ export default async function ContractsPage({
                                   {row.paymentChannel === "payroll" ? `Pay date ${shortDate(row.dueDate)}` : `Due ${shortDate(row.dueDate)} · Mail by ${shortDate(row.mailBy)}`}
                                 </small>
                               </div>
-                              <StatusPill tone={installmentTone(row.status)}>
-                                {installmentLabel(row.status, row.paymentChannel)}
+                              <StatusPill tone={row.payrollBannerHoldOn ? "info" : installmentTone(row.status)}>
+                                {row.payrollBannerHoldOn ? "Paid — awaiting Banner posting" : installmentLabel(row.status, row.paymentChannel)}
                               </StatusPill>
                               {canManageContracts && contract.engagementStatus !== "terminated" ? (
                                 <div className="contractCheckActions">

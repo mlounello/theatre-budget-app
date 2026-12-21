@@ -347,6 +347,7 @@ export type Database = {
       };
       "contract_installments": {
         Row: {
+          "payroll_banner_hold_on": string | null;
           "id": string;
           "contract_id": string;
           "purchase_id": string | null;
@@ -379,6 +380,7 @@ export type Database = {
           "automation_last_error": string | null;
         };
         Insert: {
+          "payroll_banner_hold_on"?: string | null;
           "id"?: string;
           "contract_id"?: string;
           "purchase_id"?: string | null;
@@ -411,6 +413,7 @@ export type Database = {
           "automation_last_error"?: string | null;
         };
         Update: {
+          "payroll_banner_hold_on"?: string | null;
           "id"?: string;
           "contract_id"?: string;
           "purchase_id"?: string | null;
@@ -1953,6 +1956,8 @@ export type Database = {
       };
       "purchases": {
         Row: {
+          "payroll_banner_hold_on": string | null;
+          "payroll_banner_hold_amount": number;
           "id": string;
           "project_id": string | null;
           "budget_line_id": string | null;
@@ -1997,6 +2002,8 @@ export type Database = {
           "overage_explanation": string | null;
         };
         Insert: {
+          "payroll_banner_hold_on"?: string | null;
+          "payroll_banner_hold_amount"?: number;
           "id"?: string;
           "project_id"?: string | null;
           "budget_line_id"?: string | null;
@@ -2041,6 +2048,8 @@ export type Database = {
           "overage_explanation"?: string | null;
         };
         Update: {
+          "payroll_banner_hold_on"?: string | null;
+          "payroll_banner_hold_amount"?: number;
           "id"?: string;
           "project_id"?: string | null;
           "budget_line_id"?: string | null;
@@ -2710,6 +2719,7 @@ export type Database = {
           is_revenue: boolean; monthly_allocation: number; adjusted_budget: number;
           posted_actual_amount: number; open_enc_amount: number; pending_net_amount: number;
           official_available_amount: number; projected_available_amount: number;
+          payroll_hold_amount: number; payroll_source_reserve: number;
         };
         Insert: never;
         Update: never;

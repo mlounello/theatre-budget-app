@@ -16,8 +16,26 @@ async function load(path) {
   new Function("require", "module", "exports", outputText)(require, module, module.exports);
   return module.exports;
 }
-const { parseBannerMonthlyRows, compareBannerMonths, wizardTransferIssue, browseWizardSources, stagedSourceTotals } = await load("lib/month-end-variance-wizard.ts");
+const { parseBannerMonthlyRows, compareBannerMonths, reconcileBannerMonthDates, wizardTransferIssue, browseWizardSources, stagedSourceTotals } = await load("lib/month-end-variance-wizard.ts");
 const november = "2026-11-01";
+
+test("verified reissue date corrects the raw nov/dec comparison only when detail proves it", () => {
+  const december = "2026-12-01";
+  const monthly = [{ account:"12460", name:"Guest artists",month:november,adopted:13500,posted:14500 },
+    { account:"12460",name:"Guest artists",month:december,adopted:3500,posted:-1000 }];
+  const moves = [{ document:"INV0001", transactionDate:"2026-11-10", activityDate:"2026-12-03",postingDate:"2026-12-03",cents:300000 }];
+  const lines = [{ document:"BASE-NOV",date:"2026-11-10",cents:1150000 },{ document:"INV0001",date:"2026-11-10",activityDate:"2026-12-03",cents:300000 },
+    { document:"CREDIT",date:"2026-12-03",cents:-300000 },{ document:"BASE-DEC",date:"2026-12-14",cents:200000 }];
+  assert.match(reconcileBannerMonthDates(monthly,"12460",moves).issue,/Upload/);
+  assert.match(reconcileBannerMonthDates(monthly,"12460",moves,{lines:[lines[0],...lines.slice(2)],invalidRows:0}).issue,/exactly one/);
+  assert.match(reconcileBannerMonthDates(monthly,"12460",moves,{lines:[...lines,{...lines[0],cents:100}],invalidRows:0}).issue,/does not tie/);
+  const result = reconcileBannerMonthDates(monthly,"12460",moves,{lines,invalidRows:0});
+  assert.equal(result.adjusted,true);
+  assert.deepEqual(result.rows.map((row) => row.posted),[11500,2000]);
+  assert.equal(reconcileBannerMonthDates(result.rows,"12460",moves,{lines,invalidRows:0}).adjusted,false);
+  const compared=compareBannerMonths(result.rows,result.rows.map((row) => ({...row, adjusted:row.adopted,posted:row.posted,enc:0,payrollHold:row.month===november?5000:0,bucketId:"test"})),new Set());
+  assert.deepEqual(compared.map(({difference,shortage})=>[difference,shortage]),[[null,0],[null,0]]);
+});
 const headers = ["FUND_CODE_TITLE","ORGN_CODE_TITLE","ACCOUNT_CODE_TITLE","PROG_CODE_TITLE","ACTV_CODE_TITLE","NOVEMBER_ADOPT_BUD","NOVEMBER_ACTV"];
 const bannerData = [
   [null, null, null, "Total by ROWS"],
